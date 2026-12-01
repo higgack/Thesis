@@ -651,6 +651,15 @@ def _extract_text(content: types.Content) -> str:
     return "".join(p.text or "" for p in (content.parts or []) if p.text)
 
 
+# httpx's raise_for_status() message quotes the full request URL, which
+# for DART/KIPRIS/NTIS/IEEE carries the API key as a query param. That
+# string went back to Gemini as the tool result and could be echoed to
+# the user — scrub it (same key list as bot._QS_KEY_RE).
+_ERR_KEY_RE = re.compile(
+    r"((?:accessKey|apikey|api_key|crtfc_key|apprvKey|ServiceKey"
+    r"|token|client_id|accounts|key)=)[^&\s\"'<>]+", re.IGNORECASE)
+
+
 async def _execute(name: str, args: dict) -> dict:
     fn = TOOL_DISPATCH.get(name)
     if not fn:
@@ -661,7 +670,7 @@ async def _execute(name: str, args: dict) -> dict:
         return {"error": f"bad arguments for {name}: {e}"}
     except Exception as e:
         log.exception("tool %s failed", name)
-        return {"error": str(e)}
+        return {"error": _ERR_KEY_RE.sub(r"\1<redacted>", str(e))}
 
 
 def _harvest_sources(
@@ -838,9 +847,17 @@ async def run(message: str, deep: bool = False,
         result = await _enforce_tool_use(state, result)
     if isinstance(result, dict):
         result["cost_krw"] = _acc[0]
-    # Only cache successful, non-error answers — error states surface
-    # quickly enough that re-trying might succeed on the next pass.
-    if result and not result.get("error") and result.get("text"):
+    # Only cache successful, grounded answers — error states surface
+    # quickly enough that re-trying might succeed on the next pass. Also
+    # NOT cached: the hard refusal (the user is told to ingest material
+    # and ask again — a cache hit served the same refusal for an hour
+    # after they did) and a paused Pro confirmation (its state_id dies in
+    # 5 minutes, so a cached copy offered buttons that only said
+    # "확인 요청이 만료됐습니다").
+    if (result and not result.get("error") and result.get("text")
+            and result.get("tool_calls")
+            and result.get("status") != "pending_pro_confirmation"
+            and result.get("text") != _REFUSAL_TEXT):
         _answer_cache_store(cache_key, result)
     return result
 

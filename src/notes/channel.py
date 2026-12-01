@@ -37,11 +37,18 @@ async def _triaged_pdf_extract(p: Path) -> tuple[str, str | None]:
     try:
         title = ((doc.metadata or {}).get("title") or "").strip() or p.stem
         page_text: dict[int, str] = {}
-        for i in routes["text"] + routes["llm"]:        # free native text
-            try:
-                page_text[i] = doc[i].get_text("text") or ""
-            except Exception:
-                page_text[i] = ""
+
+        def _native_text() -> dict[int, str]:
+            # In a thread: one get_text per page is CPU work, and a
+            # 300-page PDF ran it all on the event loop.
+            out: dict[int, str] = {}
+            for i in routes["text"] + routes["llm"]:    # free native text
+                try:
+                    out[i] = doc[i].get_text("text") or ""
+                except Exception:
+                    out[i] = ""
+            return out
+        page_text.update(await asyncio.to_thread(_native_text))
         # OCR is paid + slow (one Gemini Vision call/page). Cap it so a
         # fully-scanned PDF can't trigger N Vision calls — mirrors the
         # loader's image-only cap. Pages past the cap are skipped.
@@ -187,7 +194,9 @@ async def ingest_text(source_type: str, source_ref: str, raw_text: str,
                  source_ref)
         return None
     note["content_hash"] = content_hash or None
-    nid = store.save_note(note)
+    # to_thread: DDL + md fsync + sqlite inserts — the write lock and the
+    # fsync could stall the bot's event loop for seconds.
+    nid = await asyncio.to_thread(store.save_note, note)
     log.info("notes ingest: saved note %s from %s", nid, source_ref)
     return nid
 
@@ -223,7 +232,8 @@ async def resync_one(note: dict) -> str:
         log.warning("notes resync: runaway output for %s — keeping the "
                     "existing note", note.get("id"))
         return "runaway"
-    ok = store.resync_note(
+    ok = await asyncio.to_thread(
+        store.resync_note,
         note["id"], title=new.get("title") or title or note.get("title") or "",
         md=new.get("md") or "", questions=new.get("questions") or [],
         cost_krw=new.get("cost_krw"), gen_seconds=new.get("gen_seconds"))

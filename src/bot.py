@@ -56,6 +56,37 @@ log = logging.getLogger("bot")
 # v2026.8.31 "redaction sweep across logs and error messages",
 # 2026-09-16 — the only item in that release this repo could use.)
 _TOKEN_RE = re.compile(r"(bot)\d{6,}:[A-Za-z0-9_-]{20,}")
+# API keys that external APIs take as QUERY PARAMS (KIPRIS accessKey,
+# DART crtfc_key, NTIS apprvKey, IEEE apikey, data.go.kr ServiceKey,
+# ScienceON token/client_id/accounts). They reach the log through
+# httpx's request lines and through raise_for_status() messages, which
+# quote the full URL. Same "\1<redacted>" shape as the bot token.
+_QS_KEY_RE = re.compile(
+    r"((?:accessKey|apikey|api_key|crtfc_key|apprvKey|ServiceKey|serviceKey"
+    r"|token|client_id|accounts|key)=)[^&\s\"'<>]+",
+    re.IGNORECASE)
+
+
+def _redact_str(s: str) -> str:
+    s = _TOKEN_RE.sub(r"\1<redacted>", s)
+    if "=" in s:
+        s = _QS_KEY_RE.sub(r"\1<redacted>", s)
+    return s
+
+
+def _redact_arg(a):
+    if isinstance(a, str):
+        return _redact_str(a)
+    if isinstance(a, (int, float, bool)) or a is None:
+        return a
+    # httpx logs `request.url` as an httpx.URL object, not a str — the
+    # str-only branch let every Telegram/API URL through unredacted.
+    try:
+        txt = str(a)
+    except Exception:
+        return a
+    red = _redact_str(txt)
+    return red if red != txt else a
 
 
 class _RedactSecretsFilter(logging.Filter):
@@ -69,18 +100,14 @@ class _RedactSecretsFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            if isinstance(record.msg, str) and "bot" in record.msg:
-                record.msg = _TOKEN_RE.sub(r"\1<redacted>", record.msg)
+            if isinstance(record.msg, str):
+                record.msg = _redact_str(record.msg)
             if record.args:
                 if isinstance(record.args, dict):
-                    record.args = {
-                        k: (_TOKEN_RE.sub(r"\1<redacted>", v)
-                            if isinstance(v, str) else v)
-                        for k, v in record.args.items()}
+                    record.args = {k: _redact_arg(v)
+                                   for k, v in record.args.items()}
                 elif isinstance(record.args, tuple):
-                    record.args = tuple(
-                        _TOKEN_RE.sub(r"\1<redacted>", a)
-                        if isinstance(a, str) else a for a in record.args)
+                    record.args = tuple(_redact_arg(a) for a in record.args)
         except Exception:
             pass
         return True
@@ -88,13 +115,19 @@ class _RedactSecretsFilter(logging.Filter):
 
 for _h in logging.getLogger().handlers:
     _h.addFilter(_RedactSecretsFilter())
+# httpx/httpcore log EVERY request URL at INFO ("HTTP Request: POST
+# https://api.telegram.org/bot<token>/getUpdates …", KIPRIS/DART URLs with
+# their keys) — one line per poll, plus the keys. The filter above now
+# scrubs them too; WARNING keeps the noise out of docker logs entirely.
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 
 def redact_secrets(text: str) -> str:
     """Same scrub for text that never goes through logging — the stall
     dumper's stack frames, a Telegram error message echoed to the user."""
     try:
-        return _TOKEN_RE.sub(r"\1<redacted>", text)
+        return _redact_str(text)
     except Exception:
         return text
 
@@ -347,6 +380,20 @@ def _record_dedup_confirmed(filename: str) -> None:
         log.exception("dedup_confirmed persist failed")
 
 
+def _record_dedup_confirmed_many(filenames) -> None:
+    """Batch form for bulk deletes (/cleanup, /dedupe confirm): ONE
+    sort + fsync'd write instead of one per doc — hundreds of back-to-back
+    whole-set rewrites ran on the loop."""
+    new = {f for f in filenames if f and f not in _DEDUP_CONFIRMED}
+    if not new:
+        return
+    _DEDUP_CONFIRMED.update(new)
+    try:
+        _atomic_write_json(_DEDUP_CONFIRMED_PATH, sorted(_DEDUP_CONFIRMED))
+    except Exception:
+        log.exception("dedup_confirmed persist failed")
+
+
 def _filename_from_source(source: str) -> str:
     """Pull the filename portion out of a meta.documents.source label.
     Recognised shapes:
@@ -432,8 +479,12 @@ def _atomic_write_json(path, data) -> None:
 
     Also keeps a .bak copy of the previous good file so corruption
     recovery on load has a fallback."""
-    import json, os
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    import json, os, threading
+    # Per-writer tmp name: _persist_chat_history runs in worker threads, and
+    # two of them sharing one "<file>.tmp" truncate/rename each other's
+    # half-written file (one save lost, or the second os.replace raises).
+    tmp = path.with_suffix(
+        f"{path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
     bak = path.with_suffix(path.suffix + ".bak")
     payload = json.dumps(data, ensure_ascii=False)
     with open(tmp, "w", encoding="utf-8") as f:
@@ -1427,9 +1478,12 @@ def _persist_retry_queue() -> None:
 
 def _persist_chat_history() -> None:
     try:
+        # dict(...) copies in one C call — the comprehension alone ran in a
+        # worker thread while the loop could add a chat mid-iteration
+        # ("dictionary changed size during iteration" → save lost).
         _atomic_write_json(
             _HISTORY_PATH,
-            {str(k): v for k, v in _HISTORY.items()},
+            {str(k): v for k, v in dict(_HISTORY).items()},
         )
     except Exception:
         log.exception("chat history persist failed")
@@ -2716,7 +2770,76 @@ def _split_for_telegram(text: str, limit: int = _HELP_SOFT_LIMIT) -> list[str]:
             buf = cand
     if buf:
         chunks.append(buf)
+    # A single LINE over the limit survives both passes above (a YouTube
+    # transcript chunk is one ~4–5k-char line) and Telegram rejects it as
+    # "message is too long" — /show then silently dropped that chunk.
+    # Only those chunks get the tag-balancing hard split.
+    if any(len(c) > limit for c in chunks):
+        out: list[str] = []
+        for c in chunks:
+            out.extend(_hard_split_html(c, limit) if len(c) > limit else [c])
+        return out
     return chunks
+
+
+_HTML_TOKEN_RE = re.compile(r"<[^<>]*>|&#?\w+;|[^<&]+|[<&]")
+
+
+def _hard_split_html(text: str, limit: int) -> list[str]:
+    """Cut `text` into pieces ≤ `limit` without splitting a tag or an
+    entity, closing every open tag at the end of a piece and reopening it
+    at the start of the next — so each piece is valid Telegram HTML on its
+    own. Prefers to break plain text at a space."""
+    pieces: list[str] = []
+    stack: list[tuple[str, str]] = []  # (tag name, full opening tag)
+    buf = ""
+
+    def _closers() -> str:
+        return "".join(f"</{n}>" for n, _ in reversed(stack))
+
+    def _flush() -> None:
+        nonlocal buf
+        pieces.append(buf + _closers())
+        buf = "".join(t for _, t in stack)
+
+    for m in _HTML_TOKEN_RE.finditer(text):
+        tok = m.group(0)
+        is_tag = tok.startswith("<") and tok.endswith(">") and len(tok) > 2
+        if is_tag or tok.startswith("&") and tok.endswith(";"):
+            if len(buf) + len(tok) + len(_closers()) > limit and buf.strip():
+                _flush()
+            buf += tok
+            if is_tag:
+                name = tok[1:-1].split(None, 1)[0].lower() if len(tok) > 2 else ""
+                if name.startswith("/"):
+                    nm = name[1:]
+                    for i in range(len(stack) - 1, -1, -1):
+                        if stack[i][0] == nm:
+                            del stack[i]
+                            break
+                elif name and not tok.endswith("/>"):
+                    stack.append((name, tok))
+            continue
+        while tok:
+            room = limit - len(buf) - len(_closers())
+            if len(tok) <= room:
+                buf += tok
+                break
+            if room <= 0:
+                reopen = "".join(t for _, t in stack)
+                if buf != reopen:
+                    _flush()
+                    continue
+                room = len(tok)  # pathological nesting: never loop forever
+            cut = tok.rfind(" ", 0, room)
+            if cut < room // 2:
+                cut = room
+            buf += tok[:cut]
+            tok = tok[cut:]
+            _flush()
+    if buf.strip():
+        pieces.append(buf)
+    return pieces
 
 
 async def _send_pieces_with_throttle(
@@ -2985,7 +3108,7 @@ DB 엔진(LSM Tree), 이벤트 소싱, 위키피디아 편집 모델 등에서 �
 • <b>Append</b>: ₩0 (문자열 이어붙이기, LLM 없음)
 • <b>Consolidation</b>: ~₩55/회 (입력 25K자 + 출력 12K 토큰)
 • <b>신규 토픽 초기화</b>: ~₩25/회
-• 일일 예산: <b>₩1,000</b> (초과 시 중단, 자료는 큐 보존, 다음날 재개)
+• 일일 예산: <b>₩2,000</b> (.env WIKI_DAILY_BUDGET_KRW · 초과 시 중단, 자료는 큐 보존, 다음날 재개)
 
 예시: 하루 12토픽 배치 중 10개 append(₩0) + 2개 consolidation(₩110) = <b>₩110/일</b>
 
@@ -3453,13 +3576,11 @@ async def cmd_cleanup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ids = [r["id"] for r in noisy]
         n_chunks = await asyncio.to_thread(vector.delete_docs, ids)
         await asyncio.to_thread(meta.delete_many, ids)
-        for r in noisy:
-            # Record filename so orphan scan doesn't re-queue this
-            # file from disk (cleanup is normally text-only docs, but
-            # belt-and-suspenders since find_noise() could expand).
-            fname = _filename_from_source(r.get("source") or "")
-            if fname:
-                _record_dedup_confirmed(fname)
+        # Record filenames so orphan scan doesn't re-queue these
+        # files from disk (cleanup is normally text-only docs, but
+        # belt-and-suspenders since find_noise() could expand).
+        _record_dedup_confirmed_many(
+            _filename_from_source(r.get("source") or "") for r in noisy)
         await update.message.reply_text(
             f"✅ 노이즈 {len(noisy)}건 / 청크 {n_chunks}개 제거 완료"
         )
@@ -3524,14 +3645,12 @@ async def cmd_dedupe(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ids = [d["id"] for d in doomed]
         chunks_removed = await asyncio.to_thread(vector.delete_docs, ids)
         await asyncio.to_thread(meta.delete_many, ids)
-        for d in doomed:
-            # Stop the orphan-scan loop: file is still on disk
-            # after meta delete; without this, _scan_orphan_files
-            # finds the file missing from documents and re-queues
-            # it on every restart → infinite dedup/retry cycle.
-            fname = _filename_from_source(d.get("source") or "")
-            if fname:
-                _record_dedup_confirmed(fname)
+        # Stop the orphan-scan loop: files are still on disk
+        # after meta delete; without this, _scan_orphan_files
+        # finds them missing from documents and re-queues
+        # them on every restart → infinite dedup/retry cycle.
+        _record_dedup_confirmed_many(
+            _filename_from_source(d.get("source") or "") for d in doomed)
         await update.message.reply_text(
             f"✅ 중복 {len(doomed)}건 / 청크 {chunks_removed}개 제거 완료\n"
             f"(각 그룹에서 본문이 가장 긴 것 1개만 유지)"
@@ -3759,12 +3878,18 @@ async def cmd_find(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 "     /find 배터리 200    (최대 500)"
             )
             return
-        matches = meta.search_broad(query, limit=limit)
+        # to_thread: an unindexed LIKE scan over title/summary/metadata —
+        # on the loop it froze every other command for the scan's length
+        # (cmd_show already called the same function this way).
+        matches = await asyncio.to_thread(meta.search_broad, query, limit)
         if not matches:
             await update.message.reply_text(f"매칭 없음: '{query}'")
             return
 
-        header = f"🔍 '{query}' — {len(matches)}개 매칭"
+        # html.escape: this header goes out with parse_mode="HTML"; a raw
+        # "/find <5nm" made Telegram reject the first piece and the whole
+        # reply vanished (only logged).
+        header = f"🔍 '{html.escape(query)}' — {len(matches)}개 매칭"
 
         # Bulk chunk-count fetch so each match can show its size without
         # firing 50+ individual ChromaDB queries. Fails open (empty map →
@@ -4217,6 +4342,38 @@ def _failed_recent_snapshot() -> list[dict]:
     return entries
 
 
+def _btn_fp(*parts) -> str:
+    """8-hex fingerprint carried in a per-item button's callback_data.
+    The #N index alone was positional: each tap re-sorts/re-scans the
+    live list, so after one removal (or a new failure arriving) a stale
+    bubble's 🗑 #3 hit what was #4 — and 🗑 is a PERMANENT ignore (+ file
+    delete for orphans). The fingerprint pins the item the user saw."""
+    import hashlib
+    return hashlib.sha1(
+        "\x1f".join(str(p or "") for p in parts).encode("utf-8")
+    ).hexdigest()[:8]
+
+
+def _failed_fp(entry: dict) -> str:
+    return _btn_fp(entry.get("ts"), entry.get("title"), entry.get("detail"))
+
+
+def _failed_resolve(idx: int, fp: str | None) -> tuple[dict | None, str]:
+    """(entry, error) for a /failed per-item button. With a fingerprint
+    the entry is found wherever it sits now; without one (a bubble sent
+    before fingerprints existed) the tap is refused — guessing by
+    position is exactly the bug."""
+    snapshot = _failed_recent_snapshot()
+    if not fp:
+        return None, f"⚠️ #{idx + 1} 오래된 버튼 — /failed 를 다시 열어 눌러줘"
+    if 0 <= idx < len(snapshot) and _failed_fp(snapshot[idx]) == fp:
+        return snapshot[idx], ""
+    for e in _INGEST_FAILED:
+        if _failed_fp(e) == fp:
+            return e, ""
+    return None, f"⚠️ #{idx + 1} 이미 처리됐거나 목록이 바뀜 — /failed 다시 확인"
+
+
 def _failed_remove_entry(entry: dict) -> dict | None:
     """Remove an exact entry from _INGEST_FAILED by IDENTITY (`is`).
 
@@ -4239,15 +4396,14 @@ def _failed_remove_entry(entry: dict) -> dict | None:
     return None
 
 
-def _failed_retry_one(chat_id: int, idx: int) -> str:
+def _failed_retry_one(chat_id: int, idx: int, fp: str | None = None) -> str:
     """Retry just one /failed entry by its #N tag (0-based) in the
     sorted display order. Identifies the exact dict via snapshot then
     removes by identity, so concurrent taps each hit the row the user
     actually pressed (no off-by-many from the old position-formula bug)."""
-    snapshot = _failed_recent_snapshot()
-    if idx < 0 or idx >= len(snapshot):
-        return f"⚠️ #{idx + 1} 범위 초과 (현재 {len(_INGEST_FAILED)}건)"
-    target = snapshot[idx]
+    target, err = _failed_resolve(idx, fp)
+    if target is None:
+        return err
     payload = target.get("retry")
     if not payload:
         return (
@@ -4259,6 +4415,8 @@ def _failed_retry_one(chat_id: int, idx: int) -> str:
         # A concurrent tap already popped this exact row.
         return f"⚠️ #{idx + 1} 방금 다른 작업으로 제거됨"
     payload = dict(payload)
+    payload.pop("in_flight_ts", None)
+    payload.pop("not_before_ts", None)
     payload["attempts"] = 0
     payload["chat_id"] = chat_id
     queued = _retry_enqueue(payload)
@@ -4320,16 +4478,15 @@ def _ignore_from_entry(entry: dict) -> tuple[int, int]:
     return added_files, added_urls
 
 
-def _failed_drop_one(idx: int) -> str:
+def _failed_drop_one(idx: int, fp: str | None = None) -> str:
     """Delete a single /failed entry by #N tag (0-based) in the sorted
     display order AND mark its filename/URL as permanently ignored —
     same semantics as the bulk /failed_clear. Without the ignore step
     the next orphan scan re-enqueues the file and the user gets to play
     whack-a-mole with the same row over and over."""
-    snapshot = _failed_recent_snapshot()
-    if idx < 0 or idx >= len(snapshot):
-        return f"⚠️ #{idx + 1} 범위 초과 (현재 {len(_INGEST_FAILED)}건)"
-    target = snapshot[idx]
+    target, err = _failed_resolve(idx, fp)
+    if target is None:
+        return err
     entry = _failed_remove_entry(target)
     if entry is None:
         return f"⚠️ #{idx + 1} 방금 다른 작업으로 제거됨"
@@ -4357,6 +4514,10 @@ def _failed_retry_all(chat_id: int) -> str:
         payload = entry.get("retry")
         if payload:
             payload = dict(payload)
+            # Rows written before run-state keys were stripped still
+            # carry them — clear here so old rows retry immediately too.
+            payload.pop("in_flight_ts", None)
+            payload.pop("not_before_ts", None)
             payload["attempts"] = 0
             payload["chat_id"] = chat_id
             payload["_batch"] = batch_id
@@ -4512,20 +4673,24 @@ async def cmd_failed(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 truncated = len(recent) - i
                 break
             out += item
+            fp = _failed_fp(r)
             if i < PER_ITEM_BUTTON_CAP and r.get("retry"):
                 button_rows.append([
                     InlineKeyboardButton(
-                        f"🔁 #{i + 1}", callback_data=f"failed_retry_one:{i}"
+                        f"🔁 #{i + 1}",
+                        callback_data=f"failed_retry_one:{i}:{fp}",
                     ),
                     InlineKeyboardButton(
-                        f"🗑 #{i + 1}", callback_data=f"failed_drop_one:{i}"
+                        f"🗑 #{i + 1}",
+                        callback_data=f"failed_drop_one:{i}:{fp}",
                     ),
                 ])
             elif i < PER_ITEM_BUTTON_CAP:
                 # No retry payload — only the drop button is useful here.
                 button_rows.append([
                     InlineKeyboardButton(
-                        f"🗑 #{i + 1}", callback_data=f"failed_drop_one:{i}"
+                        f"🗑 #{i + 1}",
+                        callback_data=f"failed_drop_one:{i}:{fp}",
                     ),
                 ])
         if truncated:
@@ -4587,41 +4752,47 @@ async def on_callback_query(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(_failed_clear_all())
     elif q.data.startswith("failed_retry_one:"):
         try:
-            idx = int(q.data.split(":", 1)[1])
+            _p = q.data.split(":")
+            idx, fp = int(_p[1]), (_p[2] if len(_p) > 2 else None)
         except (ValueError, IndexError):
             return
         await ctx.bot.send_message(
-            chat_id, _failed_retry_one(chat_id, idx),
+            chat_id, _failed_retry_one(chat_id, idx, fp),
             disable_web_page_preview=True,
         )
         # Explicit user request → immediate drain (bypass tick wait).
         _spawn_retry(ctx)
     elif q.data.startswith("failed_drop_one:"):
         try:
-            idx = int(q.data.split(":", 1)[1])
+            _p = q.data.split(":")
+            idx, fp = int(_p[1]), (_p[2] if len(_p) > 2 else None)
         except (ValueError, IndexError):
             return
         await ctx.bot.send_message(
-            chat_id, _failed_drop_one(idx),
+            chat_id, _failed_drop_one(idx, fp),
             disable_web_page_preview=True,
         )
     elif q.data.startswith("orphan_learn:") or q.data.startswith("orphan_ignore:"):
         try:
-            idx = int(q.data.split(":", 1)[1])
+            _p = q.data.split(":")
+            idx, fp = int(_p[1]), (_p[2] if len(_p) > 2 else None)
         except (ValueError, IndexError):
             return
         orphans = await asyncio.to_thread(_scan_orphan_files_sorted)
-        if idx < 0 or idx >= len(orphans):
+        # Resolve by filename fingerprint, not position: learning or
+        # ignoring #1 shrinks the re-scan, so a positional #2 tap used to
+        # unlink + permanently ignore what was #3 (see _btn_fp).
+        p = next((o for o in orphans if _btn_fp(o.name) == fp), None) if fp else None
+        if p is None:
             # Edit the bubble itself rather than dropping a new message —
             # the user shouldn't have to scroll to find the result.
+            why = ("오래된 버튼 — /recover_orphans 다시 실행" if not fp
+                   else "이미 처리됐거나 파일 없음")
             try:
-                await q.edit_message_text(
-                    f"⚠️ #{idx + 1} 범위 초과 (현재 {len(orphans)}건)"
-                )
+                await q.edit_message_text(f"⚠️ #{idx + 1} {why}")
             except Exception:
                 pass
             return
-        p = orphans[idx]
         if q.data.startswith("orphan_learn:"):
             ok = _orphan_enqueue_one(p, chat_id)
             if ok:
@@ -5374,11 +5545,11 @@ async def cmd_recover_orphans(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             kb = InlineKeyboardMarkup([[
                 InlineKeyboardButton(
                     f"📥 학습 #{i + 1}",
-                    callback_data=f"orphan_learn:{i}",
+                    callback_data=f"orphan_learn:{i}:{_btn_fp(p.name)}",
                 ),
                 InlineKeyboardButton(
                     f"🗑 영구 무시 #{i + 1}",
-                    callback_data=f"orphan_ignore:{i}",
+                    callback_data=f"orphan_ignore:{i}:{_btn_fp(p.name)}",
                 ),
             ]])
             await update.message.reply_text(title, reply_markup=kb)
@@ -5883,7 +6054,11 @@ def _retry_item_to_failed_entry(item: dict, reason: str) -> dict:
             file_size = Path(path).stat().st_size
         except Exception:
             pass
-    payload = {k: v for k, v in item.items() if k != "chat_id"}
+    # Drop run-state keys: an in-flight item moved here kept
+    # in_flight_ts=now, so a 🔁 within _IN_FLIGHT_TIMEOUT re-queued it
+    # as "already running" and it sat idle until the timeout.
+    payload = {k: v for k, v in item.items()
+               if k not in ("chat_id", "in_flight_ts", "not_before_ts")}
     payload.setdefault("failed_cycles", 1)
     return {
         "status": "error",
@@ -6089,10 +6264,9 @@ async def cmd_forget_search(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     n_chunks = await asyncio.to_thread(vector.delete_docs, ids)
     await asyncio.to_thread(meta.delete_many, ids)
     forgotten = []
+    _record_dedup_confirmed_many(
+        _filename_from_source(m.get("source") or "") for m in matches)
     for m in matches:
-        fname = _filename_from_source(m.get("source") or "")
-        if fname:
-            _record_dedup_confirmed(fname)
         forgotten.append(f"  ✅ {_clean_text(m['title'])[:60]}")
     await update.message.reply_text(
         f"삭제 완료 · {len(forgotten)}건 / 청크 {n_chunks}개\n"
@@ -6140,7 +6314,7 @@ async def cmd_forget_qna_search(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not keyword:
         await update.message.reply_text("사용법: /forget_qna_search <키워드>")
         return
-    n = qna.delete_search(keyword)
+    n = await asyncio.to_thread(qna.delete_search, keyword)
     try:
         from .dashboard import regenerate as dashboard_regen
         await asyncio.to_thread(dashboard_regen.regenerate)
@@ -6169,10 +6343,8 @@ async def cmd_forget_search_all(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ids = [m["id"] for m in matches]
     chunks_total = await asyncio.to_thread(vector.delete_docs, ids)
     await asyncio.to_thread(meta.delete_many, ids)
-    for m in matches:
-        fname = _filename_from_source(m.get("source") or "")
-        if fname:
-            _record_dedup_confirmed(fname)
+    _record_dedup_confirmed_many(
+        _filename_from_source(m.get("source") or "") for m in matches)
     await update.message.reply_text(
         f"✅ 일괄 삭제 · {len(ids)}건 / 청크 {chunks_total}개 제거"
     )
@@ -6506,9 +6678,11 @@ def _format_papers_text(query: str, results: list[dict]) -> str:
         abstract = _html.escape(
             _truncate_at_sentence(abstract_src.strip(), 900)
         )
-        pdf = p.get("pdf") or ""
-        url = p.get("url") or ""
-        doi = p.get("doi") or ""
+        # Escaped: old Wiley SICI DOIs carry "<…>" and Telegram rejected
+        # the whole piece (up to ~15 papers) as an unsupported tag.
+        pdf = _html.escape(p.get("pdf") or "", quote=False)
+        url = _html.escape(p.get("url") or "", quote=False)
+        doi = _html.escape(p.get("doi") or "", quote=False)
 
         meta_parts: list[str] = []
         if first_auth:
@@ -6616,10 +6790,10 @@ def _format_paper_stats_overview(query: str, stats: dict) -> str:
                 out.append(f"  {k}회: {bd[k]}편")
     out.append(
         f"\n🔗 <b>추가 분석:</b>\n"
-        f"  • /paper_stats {query} trend — 저자별 연도 추세\n"
-        f"  • /paper_stats {query} newcomers — 신규 저자\n"
-        f"  • /paper_stats {query} network — 공저자 네트워크\n"
-        f"  • /paper_stats {query} keywords — Gemini 키워드 추출"
+        f"  • /paper_stats {_html.escape(query)} trend — 저자별 연도 추세\n"
+        f"  • /paper_stats {_html.escape(query)} newcomers — 신규 저자\n"
+        f"  • /paper_stats {_html.escape(query)} network — 공저자 네트워크\n"
+        f"  • /paper_stats {_html.escape(query)} keywords — Gemini 키워드 추출"
     )
     return "\n".join(out)
 
@@ -6724,7 +6898,7 @@ def _format_paper_stats_top(query: str, papers: list[dict],
         if first_auth and len(auths) > 1:
             first_auth += f" et al. ({len(auths)}명)"
         is_oa = "🔓 " if p.get("is_oa") else ""
-        doi = p.get("doi") or ""
+        doi = _html.escape(p.get("doi") or "", quote=False)
         block = [f"\n📄 <b>{i}. [인용 {cits:,}] {is_oa}{title}</b>"]
         meta_bits: list[str] = []
         if year:
@@ -6738,7 +6912,7 @@ def _format_paper_stats_top(query: str, papers: list[dict],
         if doi:
             block.append(f"   → https://doi.org/{doi}")
         elif p.get("url"):
-            block.append(f"   → {p['url']}")
+            block.append(f"   → {_html.escape(p['url'], quote=False)}")
         out.append("\n".join(block))
     return "\n".join(out)
 
@@ -7178,7 +7352,7 @@ def _format_patents_text(query: str, results: list[dict]) -> str:
         abstract = _html.escape(
             _truncate_at_sentence(abstract_src.strip(), 900)
         )
-        url = p.get("url") or ""
+        url = _html.escape(p.get("url") or "", quote=False)
 
         block = [f"\n⚖️ <b>{i}. {title}</b>"]
         # Date line: 출원 / 공개 / 우선권 (보이는 것만)
@@ -7292,10 +7466,10 @@ def _format_patent_stats_overview(query: str, stats: dict) -> str:
             out.append(line)
     out.append(
         "\n🔗 <b>추가 분석:</b>\n"
-        f"  • /patent_stats {query} trend — 회사별 연도 추세\n"
-        f"  • /patent_stats {query} newcomers — 신규 진입자\n"
-        f"  • /patent_stats {query} network — 공동출원 네트워크\n"
-        f"  • /patent_stats {query} keywords — 키워드 cloud (Gemini)"
+        f"  • /patent_stats {_html.escape(query)} trend — 회사별 연도 추세\n"
+        f"  • /patent_stats {_html.escape(query)} newcomers — 신규 진입자\n"
+        f"  • /patent_stats {_html.escape(query)} network — 공동출원 네트워크\n"
+        f"  • /patent_stats {_html.escape(query)} keywords — 키워드 cloud (Gemini)"
     )
     return "\n".join(out)
 
@@ -9594,6 +9768,8 @@ def _chunk_for_telegram(text: str, limit: int = _TG_CHUNK_LIMIT) -> list[str]:
             slice_at = remaining.rfind("\n", 0, limit)
         if slice_at < int(limit * 0.5):
             slice_at = remaining.rfind(". ", 0, limit)
+            if slice_at >= 0:
+                slice_at += 1  # keep the period with its sentence
         if slice_at < int(limit * 0.5):
             slice_at = limit
         parts.append(remaining[:slice_at].rstrip())
@@ -9716,6 +9892,18 @@ def _f2_year(period: str) -> int | None:
         y = m.group(2)
         return int(y) if len(y) == 4 else 2000 + int(y)
     return int(p) if p.isdigit() and len(p) == 4 else None
+
+
+def _f2_period_key(period: str) -> tuple:
+    """Chronological sort key for a table/chart period label. Plain
+    string order is wrong across a year boundary — "1Q27" <= "4Q26" is
+    True — so a trailing next-year quarter looked already-covered."""
+    p = period.strip().upper()
+    y = _f2_year(p)
+    if y is None:
+        return (1, p)          # unparseable: keep the old string order
+    m = _F2_QUARTER_RE.match(p)
+    return (0, y, int(m.group(1)) if m else 0)
 
 
 def _f2_unit(cell: str) -> str | None:
@@ -9953,7 +10141,10 @@ def _audit_f2_structure(body: str, blocks: list[str]) -> tuple[str, list[str]]:
     # trailing forecast period.
     table_periods = {p.upper() for _, p, _, _ in rows}
     if table_periods:
-        found: dict[str, tuple[str, str, float]] = {}   # period -> (af, metric, val)
+        # period -> (af, {metric: val}) — BOTH charts' values: keeping only
+        # the first chart seen wrote "매출 4800 | OP —" even when the OP
+        # chart also had a bar for that period.
+        found: dict[str, tuple[str, dict[str, float]]] = {}
         for (period, metric), i in charts.items():
             xm = _F2_CHART_XAXIS_RE.search(blocks[i])
             bm = _F2_BAR_RE.search(blocks[i])
@@ -9971,26 +10162,29 @@ def _audit_f2_structure(body: str, blocks: list[str]) -> tuple[str, list[str]]:
                 bare = (rest or lab).strip().upper()
                 if af not in ("A", "F"):
                     af = "F"
-                if bare and bare not in table_periods and bare not in found:
-                    found[bare] = (af, metric, val)
-        for bare, (af, metric, val) in found.items():
+                if bare and bare not in table_periods:
+                    found.setdefault(bare, (af, {}))[1].setdefault(metric, val)
+        for bare, (af, vals_by_metric) in found.items():
             is_q = "Q" in bare
             same = [r for r in rows if ("Q" in r[1].upper()) == is_q]
-            if not same or bare <= same[-1][1].upper():
+            if not same or (_f2_period_key(bare)
+                            <= _f2_period_key(same[-1][1])):
                 warnings.append(
                     f"차트에는 있는데 표에 행이 없는 기간: {bare} — "
                     "표에 해당 행이 빠졌습니다"
                 )
                 continue
-            prev_cell = same[-1][3 if metric == "OP" else 2]
-            prev = _f2_cell_value(prev_cell)
-            growth = ""
-            if prev and prev > 0:
-                tag = "QoQ" if is_q else "YoY"
-                growth = f" ({tag} {(val / prev - 1) * 100:+.1f}%)"
-            rev_txt = f"{val:g}{growth}" if metric == "매출" else "—"
-            op_txt = f"{val:g}{growth}" if metric == "OP" else "—"
-            row = (f"{af}. {bare}  매출 {rev_txt} | OP {op_txt}"
+            def _cell_txt(metric: str) -> str:
+                val = vals_by_metric.get(metric)
+                if val is None:
+                    return "—"
+                prev = _f2_cell_value(same[-1][3 if metric == "OP" else 2])
+                growth = ""
+                if prev and prev > 0:
+                    tag = "QoQ" if is_q else "YoY"
+                    growth = f" ({tag} {(val / prev - 1) * 100:+.1f}%)"
+                return f"{val:g}{growth}"
+            row = (f"{af}. {bare}  매출 {_cell_txt('매출')} | OP {_cell_txt('OP')}"
                    "   ← 차트에서 자동 보강")
             last_line = next(
                 (ln for ln in reversed(body.splitlines())
@@ -10327,6 +10521,22 @@ async def _run_agent(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         except Exception:
             log.exception("threshold cleanup failed")
     _ACTIVE_AGENT_RUNS += 1
+    # ONE release point. Each early-return branch used to decrement after
+    # an awaited reply_text — if that send raised (Telegram blip / flood)
+    # or the task was cancelled, the counter leaked for the life of the
+    # process: ingest kept yielding to a phantom Q&A, memory cleanup never
+    # ran (`if _ACTIVE_AGENT_RUNS > 0: return`), /status showed it forever.
+    try:
+        await _run_agent_counted(update, ctx, text, deep)
+    finally:
+        _ACTIVE_AGENT_RUNS = max(0, _ACTIVE_AGENT_RUNS - 1)
+        _LAST_REPLY_AT = datetime.utcnow()
+
+
+async def _run_agent_counted(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
+                             text: str, deep: bool) -> None:
+    """Body of _run_agent after the active-run counter is taken; the
+    caller releases it in a finally."""
     await _typing(update, ctx)
     chat_id = update.effective_chat.id
     history = list(_HISTORY.get(chat_id, []))
@@ -10347,8 +10557,6 @@ async def _run_agent(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                 f"⚠️ 응답이 {_AGENT_TIMEOUT_SEC // 60}분을 넘겨 중단했어요. "
                 "잠시 후 다시 시도해주세요."
             )
-            _ACTIVE_AGENT_RUNS = max(0, _ACTIVE_AGENT_RUNS - 1)
-            _LAST_REPLY_AT = datetime.utcnow()
             return
         except Exception as e:
             if _is_overload(e):
@@ -10362,13 +10570,9 @@ async def _run_agent(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                     "⏳ Gemini 일시 과부하 — 자동으로 재시도 중입니다 (최대 약 7~8분).\n"
                     "별도로 다시 보내실 필요 없어요."
                 )
-                _ACTIVE_AGENT_RUNS = max(0, _ACTIVE_AGENT_RUNS - 1)
-                _LAST_REPLY_AT = datetime.utcnow()
                 return
             log.exception("agent failed")
             await update.message.reply_text(f"⚠️ {_explain_error(e)}")
-            _ACTIVE_AGENT_RUNS = max(0, _ACTIVE_AGENT_RUNS - 1)
-            _LAST_REPLY_AT = datetime.utcnow()
             return
     finally:
         typing_task.cancel()
@@ -10382,16 +10586,10 @@ async def _run_agent(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             await _send_pro_confirmation(update, result)
         except Exception:
             log.exception("pro confirmation send failed")
-        _ACTIVE_AGENT_RUNS = max(0, _ACTIVE_AGENT_RUNS - 1)
-        _LAST_REPLY_AT = datetime.utcnow()
         return
-    try:
-        await _finalize_agent_reply(
-            update.message, ctx, chat_id, text, result,
-        )
-    finally:
-        _ACTIVE_AGENT_RUNS = max(0, _ACTIVE_AGENT_RUNS - 1)
-        _LAST_REPLY_AT = datetime.utcnow()
+    await _finalize_agent_reply(
+        update.message, ctx, chat_id, text, result,
+    )
 
 
 async def _finalize_agent_reply(message, ctx: ContextTypes.DEFAULT_TYPE,
@@ -11048,7 +11246,14 @@ async def on_pro_confirmation_callback(update: Update,
             result = await agent.resume(state_id, decision)
         except Exception as e:
             log.exception("agent resume failed")
-            await q.message.reply_text(f"⚠️ {_explain_error(e)}")
+            # Release the run taken above — this return used to skip it,
+            # leaving a phantom active run until the next restart.
+            _ACTIVE_AGENT_RUNS = max(0, _ACTIVE_AGENT_RUNS - 1)
+            _LAST_REPLY_AT = datetime.utcnow()
+            try:
+                await q.message.reply_text(f"⚠️ {_explain_error(e)}")
+            except Exception:
+                log.exception("resume failure notice send failed")
             return
     finally:
         typing_task.cancel()
@@ -11286,11 +11491,14 @@ async def _ingest_message(msg, ctx: ContextTypes.DEFAULT_TYPE, notify_chat_id: i
             final_text = _format_results(results)
             # Channel auto-forwards that are purely duplicates: suppress
             # the "♻️ 이미 있음" notification silently (delete the bubble).
+            # `elif` below: this "" used to fall straight into the next
+            # block, which rebuilt it as "🚫 학습 안 함 (duplicate)" — so the
+            # suppression AGENTS.md promises never happened.
             if (final_text.strip()
                     and notify_chat_id != msg.chat_id
                     and all(r.get("status") == "duplicate" for r in results)):
                 final_text = ""
-            if not final_text.strip():
+            elif not final_text.strip():
                 # All results were silently handled (blocked host /
                 # skipped format) → _format_results returns "". Editing
                 # the ⏳ bubble to an empty string fails (Telegram
@@ -11389,10 +11597,18 @@ async def _ingest_doc_attachment(msg, ctx: ContextTypes.DEFAULT_TYPE,
     if on_stage:
         on_stage("파일 다운로드")
     file = await ctx.bot.get_file(msg.document.file_id)
-    dest = Path(config.DATA_DIR) / "files" / msg.document.file_name
+    # Telegram may send file_name=None (Path / None → TypeError) and a
+    # sender-controlled name could carry "../" out of data/files —
+    # keep only the final path component, fall back to the unique id.
+    safe_name = Path(msg.document.file_name or "").name
+    if not safe_name:
+        import mimetypes
+        safe_name = msg.document.file_unique_id + (
+            mimetypes.guess_extension(msg.document.mime_type or "") or "")
+    dest = Path(config.DATA_DIR) / "files" / safe_name
     dest.parent.mkdir(parents=True, exist_ok=True)
     await file.download_to_drive(custom_path=dest)
-    label = f"tg-doc:{msg.document.file_unique_id}:{msg.document.file_name}"
+    label = f"tg-doc:{msg.document.file_unique_id}:{safe_name}"
     suffix = dest.suffix.lower()
     if suffix == ".pdf":
         return await pipeline.ingest_pdf(dest, label, on_stage=on_stage)
@@ -11412,6 +11628,15 @@ async def _ingest_doc_attachment(msg, ctx: ContextTypes.DEFAULT_TYPE,
             await asyncio.to_thread(dest.read_bytes), label,
             caption=msg.caption or "",
             mime_type=_AUDIO_SUFFIX_MIME[suffix],
+        )
+    if suffix in _IMAGE_SUFFIX_MIME:
+        # A screenshot sent "as file" — same Vision OCR path the photo
+        # handler and the orphan/retry path use. It used to fall through
+        # to read_text below and ingest the PNG bytes as garbage text.
+        return await pipeline.ingest_image(
+            await asyncio.to_thread(dest.read_bytes), label,
+            caption=msg.caption or "",
+            mime_type=_IMAGE_SUFFIX_MIME[suffix],
         )
     if suffix in {".ppt", ".doc", ".xls"}:
         fname = (msg.document.file_name or dest.name)
@@ -12348,7 +12573,11 @@ async def _memo_alarm_tick(ctx: ContextTypes.DEFAULT_TYPE):
                 lines.append("\n📝 <b>내 메모</b>\n" + _h.escape(memo.strip()))
             if (body or "").strip():
                 lines.append("\n🗂 <b>카드</b>\n" + _h.escape(body.strip()))
-            text = "\n".join(lines)[:3500]
+            # Drop an entity the cut sliced in half ("&am") — Telegram
+            # rejected it, mark_alarm_fired never ran, and the same alarm
+            # failed again every minute. Tags here all close early, so the
+            # trailing entity is the only thing the cut can break.
+            text = re.sub(r"&#?\w*$", "", "\n".join(lines)[:3500])
             kb = InlineKeyboardMarkup([[InlineKeyboardButton(
                 "✅ 확인 / 알람 정지",
                 callback_data=f"malarm:{marks.alarm_token(kind, item_id)}")]])
@@ -12820,6 +13049,22 @@ def _finish_inflight(item: dict, outcome: str) -> None:
         _retry_item_done(item)
 
 
+async def _retry_bubble_skip(ctx, chat_id: int, status_msg_id: int | None,
+                             title: str, reason: str) -> None:
+    """Resolve the "⏳ [재시도]" bubble for an item skipped before ingest
+    ran (file gone / unreadable). Those early returns used to leave it
+    frozen in the chat and tracked in active_bubbles.json until the next
+    restart sweep."""
+    if not status_msg_id:
+        return
+    try:
+        await _edit_or_send(ctx, chat_id, status_msg_id,
+                            f"⏭ 재시도 건너뜀 ({reason}): {title[:80]}")
+    except Exception:
+        log.exception("retry skip bubble edit failed")
+    _untrack_bubble(chat_id, status_msg_id)
+
+
 async def _retry_pending_ingest(ctx: ContextTypes.DEFAULT_TYPE,
                                 lane: str | None = None):
     """Drain one queued ingest. Heavy items share _INGEST_SEM with live
@@ -13006,6 +13251,7 @@ async def _retry_pending_ingest(ctx: ContextTypes.DEFAULT_TYPE,
                     log.info("pending ocr_extend: file gone, skipping %s",
                              pdf_path.name)
                     _retry_item_done(item)
+                    await _retry_bubble_skip(ctx, chat_id, status_msg_id, title, "파일 없음 — OCR 확장 대상 PDF가 삭제됨")
                     return
                 r = await pipeline.extend_pdf_ocr(
                     pdf_path, item["doc_id"],
@@ -13035,6 +13281,7 @@ async def _retry_pending_ingest(ctx: ContextTypes.DEFAULT_TYPE,
                 if not dest.exists():
                     log.info("orphan recovery: file gone, skipping %s", dest.name)
                     _retry_item_done(item)
+                    await _retry_bubble_skip(ctx, chat_id, status_msg_id, title, "파일 없음 — 디스크에서 삭제됨")
                     return
                 label = f"local:{dest.name}"
                 suffix = dest.suffix.lower()
@@ -13088,10 +13335,12 @@ async def _retry_pending_ingest(ctx: ContextTypes.DEFAULT_TYPE,
                             dest.read_text, encoding="utf-8", errors="ignore")
                     except Exception:
                         _retry_item_done(item)
+                        await _retry_bubble_skip(ctx, chat_id, status_msg_id, title, "파일 읽기 실패")
                         return
                     r = await pipeline.ingest_text(content, label)
             else:
                 _retry_item_done(item)
+                await _retry_bubble_skip(ctx, chat_id, status_msg_id, title, "알 수 없는 항목 종류")
                 return
         except Exception as e:
             item["attempts"] += 1
@@ -13246,10 +13495,23 @@ async def _wiki_batch_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     except Exception:
         log.exception("wiki lint refresh failed")
     # Daily-budget breaker hit → actionable alert (fires regardless of
-    # whether any pages were produced this run). Stable notify_id dedups
-    # within the ack window and re-arms later (per notify_acks).
+    # whether any pages were produced this run). Stable notify_id; an ack
+    # silences it for the rest of that KST day, and a block on a LATER day
+    # re-arms it (notify_acks itself never re-arms an acked id).
     if summary.get("budget_blocked"):
         try:
+            from .store import notify_acks
+            _prev = await asyncio.to_thread(notify_acks.get, "wiki_daily_budget")
+            if _prev and _prev.get("acked"):
+                try:
+                    _ack_day = (datetime.fromisoformat(_prev.get("ack_at") or "")
+                                .replace(tzinfo=timezone.utc)
+                                .astimezone(_KST).date())
+                except Exception:
+                    _ack_day = None
+                if _ack_day != datetime.now(_KST).date():
+                    await asyncio.to_thread(notify_acks.delete,
+                                            "wiki_daily_budget")
             await _send_actionable_alert(
                 ctx, notify_id="wiki_daily_budget",
                 message=(
@@ -13733,6 +13995,12 @@ async def cmd_wiki_run(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         except Exception as e:
             await update.message.reply_text(f"⚠️ 배치 실패: {type(e).__name__}: {e}")
             return
+    if summary.get("status") == "busy":
+        await update.message.reply_text(
+            "⏳ 다른 위키 배치(매시 배치 또는 /wiki_drain)가 이미 실행 중 — "
+            "이번 실행은 건너뜀. /wiki_status 로 진행 확인."
+        )
+        return
     if summary.get("status") == "budget_blocked" and not summary.get("pages"):
         await update.message.reply_text(
             f"⛔ 오늘 위키 비용 ₩{summary.get('today_cost', 0):,.0f} ≥ 한도 "
@@ -13840,7 +14108,7 @@ async def cmd_wiki_drain(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             f"큐 잔여: {final_rem}건\n"
             f"오늘 비용: ₩{final_cost:,.0f}"
             + (" ⛔예산도달" if budget_hit else "")
-            + "\n기본 한도(₩1,000)로 즉시 복귀 완료."
+            + f"\n기본 한도(₩{config.WIKI_DAILY_BUDGET_KRW:,.0f})로 즉시 복귀 완료."
         ),
     )
 
@@ -14198,7 +14466,7 @@ async def cmd_wiki_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     head = (f"🧩 모순(⚠️ 검토 필요) 페이지 {len(topics)}개\n"
             f"• 예상 비용: ~₩{est:,} (페이지당 ~₩55, flash 재작성)\n"
             f"• 예상 시간: ~{max(1, len(topics) // 3)}분 (순차 실행)\n"
-            f"• 자동 배치 예산(₩1,000)과 별도 계정 — 배치는 안 막힘\n\n"
+            f"• 자동 배치 예산(₩{config.WIKI_DAILY_BUDGET_KRW:,.0f})과 별도 계정 — 배치는 안 막힘\n\n"
             f"시점 차이(실적·전망 변경)는 본문에 시간순으로 흡수하고, 진짜"
             f" 판단 불가 모순만 남겨. 원본 대비 절반 이하로 줄어드는 출력은"
             f" 손실 가드로 스킵 (페이지 안 건드림).\n"
@@ -14589,8 +14857,9 @@ async def _dash_ingest_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
         # held by that other process blocks this call — and it runs on
         # EVERY tick even when idle, so inline it could freeze the
         # event loop for up to 30s at a time (2026-08-09). The
-        # completion-path calls below are the same class but only fire
-        # when there is real work, not per-tick.
+        # completion-path calls below are the same class — they only fire
+        # when there is real work, but the dashboard can hold the lock
+        # then too, so they go through to_thread as well (2026-12-01).
         pending = await asyncio.to_thread(dash_ingest.claim_pending, 1)
     except Exception:
         log.exception("ingest worker: claim failed")
@@ -14601,12 +14870,12 @@ async def _dash_ingest_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
         target = item.get("target") or "rag"
         label = "📒 학습노트" if target == "note" else "🧠 RAG"
         if not url:
-            dash_ingest.complete(rid, "error", error="빈 URL")
+            await asyncio.to_thread(dash_ingest.complete, rid, "error", error="빈 URL")
             continue
         # Defer (re-queue) under memory pressure rather than risk an OOM
         # kill mid-ingest — the next tick retries once RSS drops.
         if _mem_pressure() >= _MEM_REFUSE_THRESHOLD:
-            dash_ingest.release(rid)
+            await asyncio.to_thread(dash_ingest.release, rid)
             continue
         owner = config.TELEGRAM_OWNER_ID
         try:
@@ -14619,10 +14888,10 @@ async def _dash_ingest_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
                 nid = await asyncio.wait_for(
                     _nc.ingest_url(url), timeout=_EXT_INGEST_TIMEOUT_SEC)
                 if nid:
-                    dash_ingest.complete(rid, "done", f"note:{nid}")
+                    await asyncio.to_thread(dash_ingest.complete, rid, "done", f"note:{nid}")
                     await _notify_ext_ingest(ctx, owner, label, url[:60], True)
                 else:
-                    dash_ingest.complete(rid, "empty", error="본문 추출 실패")
+                    await asyncio.to_thread(dash_ingest.complete, rid, "empty", error="본문 추출 실패")
                     await _notify_ext_ingest(ctx, owner, label, url[:60],
                                              False, "본문 추출 실패")
             else:
@@ -14632,32 +14901,32 @@ async def _dash_ingest_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
                 st = r.get("status")
                 title = (r.get("title") or url)[:80]
                 if st == "ok":
-                    dash_ingest.complete(rid, "done", f"ok:{title}")
+                    await asyncio.to_thread(dash_ingest.complete, rid, "done", f"ok:{title}")
                     await _notify_ext_ingest(ctx, owner, label, title, True)
                 elif st == "duplicate":
-                    dash_ingest.complete(rid, "duplicate", f"dup:{title}")
+                    await asyncio.to_thread(dash_ingest.complete, rid, "duplicate", f"dup:{title}")
                     await _notify_ext_ingest(ctx, owner, label, title, True,
                                              "이미 학습됨 (중복)")
                 elif st == "queued":
-                    dash_ingest.complete(rid, "queued", "재시도 큐 등록")
+                    await asyncio.to_thread(dash_ingest.complete, rid, "queued", "재시도 큐 등록")
                     await _notify_ext_ingest(ctx, owner, label, title, False,
                                              "일시 실패 — 나중에 자동 재시도")
                 else:  # blocked / empty / skipped / error
                     detail = r.get("detail") or r.get("error") or st or "실패"
-                    dash_ingest.complete(rid, st or "error", error=str(detail)[:200])
+                    await asyncio.to_thread(dash_ingest.complete, rid, st or "error", error=str(detail)[:200])
                     await _notify_ext_ingest(ctx, owner, label, title,
                                              False, str(detail)[:80])
         except asyncio.TimeoutError:
             log.warning("ingest worker: timeout #%s (%s) %s",
                         rid, target, url[:120])
-            dash_ingest.complete(rid, "timeout",
+            await asyncio.to_thread(dash_ingest.complete, rid, "timeout",
                                  error=f"{_EXT_INGEST_TIMEOUT_SEC}s 초과")
             await _notify_ext_ingest(ctx, owner, label, url[:60], False,
                                      "시간 초과 — 나중에 자동 재시도")
         except Exception as e:
             log.exception("ingest worker: failed for #%s", rid)
             try:
-                dash_ingest.complete(rid, "error", error=f"{str(e)[:200]}")
+                await asyncio.to_thread(dash_ingest.complete, rid, "error", error=f"{str(e)[:200]}")
                 await _notify_ext_ingest(ctx, owner, label, url[:60],
                                          False, str(e)[:60])
             except Exception:
@@ -14740,7 +15009,7 @@ async def _dash_query_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
                 if m_show:
                     cmd, args, raw_override = "show_id", [], q
                 res = await _run_dashboard_command(cmd, args, raw_text=raw_override)
-                dash_queries.complete(
+                await asyncio.to_thread(dash_queries.complete,
                     qid, res.get("text") or "", kind="command",
                     error=res.get("error"))
                 continue
@@ -14749,7 +15018,7 @@ async def _dash_query_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
             # the Telegram path uses; defer (re-queue) under pressure
             # rather than risk an OOM kill mid-answer.
             if _mem_pressure() >= _MEM_REFUSE_THRESHOLD:
-                dash_queries.complete(
+                await asyncio.to_thread(dash_queries.complete,
                     qid, "", kind="qa",
                     error="서버 메모리 사용량이 높아 지금은 답변할 수 없어요. "
                           "잠시 후 다시 시도해주세요.")
@@ -14758,7 +15027,7 @@ async def _dash_query_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
                 result = await asyncio.wait_for(
                     agent.run(q, deep=False), timeout=_AGENT_TIMEOUT_SEC)
             except asyncio.TimeoutError:
-                dash_queries.complete(
+                await asyncio.to_thread(dash_queries.complete,
                     qid, "", kind="qa",
                     error=f"응답이 {_AGENT_TIMEOUT_SEC // 60}분을 넘겨 중단했어요. "
                           "다시 시도해주세요.")
@@ -14785,7 +15054,7 @@ async def _dash_query_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
                         agent.resume(result.get("state_id") or "", "flash"),
                         timeout=_AGENT_TIMEOUT_SEC) or {}
                 except asyncio.TimeoutError:
-                    dash_queries.complete(
+                    await asyncio.to_thread(dash_queries.complete,
                         qid, "", kind="qa",
                         error=f"응답이 {_AGENT_TIMEOUT_SEC // 60}분을 넘겨 "
                               "중단했어요. 다시 시도해주세요.")
@@ -14806,13 +15075,13 @@ async def _dash_query_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
                 # the blank as a dashboard card (2026-09-06). The old
                 # guard here was `result.get("error") and not text`, so
                 # an empty answer WITHOUT an error sailed through.
-                dash_queries.complete(
+                await asyncio.to_thread(dash_queries.complete,
                     qid, "", kind="qa",
                     error=str(result.get("error")
                               or "답변이 비어서 돌아왔어요. 잠시 후 다시 "
                                  "시도해주세요.")[:300])
                 continue
-            dash_queries.complete(qid, text, sources=sources, kind="qa",
+            await asyncio.to_thread(dash_queries.complete, qid, text, sources=sources, kind="qa",
                                   pro_count=pro_gate)
             # Archive so the asked question also lands as a dashboard card
             # on the next regenerate, identical to a Telegram-asked one.
@@ -14833,7 +15102,7 @@ async def _dash_query_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
         except Exception as e:
             log.exception("dash worker: failed for #%s", qid)
             try:
-                dash_queries.complete(qid, "", error=f"오류: {str(e)[:200]}")
+                await asyncio.to_thread(dash_queries.complete, qid, "", error=f"오류: {str(e)[:200]}")
             except Exception:
                 pass
 
@@ -14841,13 +15110,13 @@ async def _dash_query_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
 async def _dash_query_purge(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
     """Hourly: drop finished dashboard queries older than 6h."""
     try:
-        n = dash_queries.purge_old(hours=6)
+        n = await asyncio.to_thread(dash_queries.purge_old, hours=6)
         if n:
             log.info("dash queries purged: %d", n)
     except Exception:
         log.exception("dash query purge failed")
     try:
-        m = dash_ingest.purge_old(hours=12)
+        m = await asyncio.to_thread(dash_ingest.purge_old, hours=12)
         if m:
             log.info("dash ingests purged: %d", m)
     except Exception:

@@ -195,21 +195,23 @@ _seen_forwards: dict[str, str] = {}
 
 def _seen_load() -> None:
     global _seen_forwards
-    if not _SEEN_PATH.exists():
-        return
-    try:
-        data = _json.loads(_SEEN_PATH.read_text(encoding="utf-8"))
+    bak = _SEEN_PATH.with_suffix(_SEEN_PATH.suffix + ".bak")
+    # Main file, then .bak. _seen_persist moves main→.bak before tmp→main,
+    # so a kill between the two leaves ONLY .bak — the old early return on
+    # "main missing" then started with an empty dedup set.
+    for path in (_SEEN_PATH, bak):
+        if not path.exists():
+            continue
+        try:
+            data = _json.loads(path.read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"seen-set load failed ({path.name}): {type(e).__name__}: {e}")
+            continue
         if isinstance(data, dict):
             _seen_forwards = data
-            print(f"loaded {len(_seen_forwards)} seen-forward entries")
-    except Exception as e:
-        print(f"seen-set load failed: {type(e).__name__}: {e}")
-        bak = _SEEN_PATH.with_suffix(_SEEN_PATH.suffix + ".bak")
-        if bak.exists():
-            try:
-                _seen_forwards = _json.loads(bak.read_text(encoding="utf-8"))
-            except Exception:
-                pass
+            print(f"loaded {len(_seen_forwards)} seen-forward entries "
+                  f"from {path.name}")
+            return
 
 
 def _seen_persist() -> None:

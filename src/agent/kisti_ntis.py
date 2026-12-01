@@ -17,6 +17,7 @@ XML response depending on endpoint.
 import json
 import logging
 import os
+import re
 import xml.etree.ElementTree as ET
 from typing import Any
 
@@ -29,6 +30,14 @@ _NTIS_BASE = "https://www.ntis.go.kr"
 
 def _key() -> str:
     return os.getenv("NTIS_API_KEY", "").strip()
+
+
+def _scrub(text: str) -> str:
+    """NTIS echoes the key back in its error envelope ("유효한 인증키가
+    아닙니다. 인증키 : <key>"), so every error log line carried it."""
+    t = re.sub(r"(인증키\s*:\s*)\S+", r"\1<redacted>", text or "")
+    k = _key()
+    return t.replace(k, "<redacted>") if k else t
 
 
 def _parse_xml_records(text: str) -> list[dict[str, str]]:
@@ -48,7 +57,7 @@ def _parse_xml_records(text: str) -> list[dict[str, str]]:
         msg = root.find(".//resultMsg")
         log.warning("ntis error %s: %r",
                     rc.text,
-                    (msg.text or "")[:200] if msg is not None else "")
+                    _scrub((msg.text or "")[:200]) if msg is not None else "")
         return []
     out: list[dict[str, str]] = []
     for tag in ("record", "rec", "item", "recommendItem"):
@@ -169,16 +178,16 @@ def _parse_ntis_projects_response(text: str) -> list[dict[str, str]]:
         try:
             root = ET.fromstring(text)
             if root.tag == "error":
-                log.warning("ntis error: %r", (root.text or "")[:200])
+                log.warning("ntis error: %r", _scrub((root.text or "")[:200]))
                 return []
         except ET.ParseError:
-            log.warning("ntis error response (raw): %r", text[:200])
+            log.warning("ntis error response (raw): %r", _scrub(text[:200]))
             return []
     try:
         root = ET.fromstring(text)
     except ET.ParseError as e:
         log.warning("ntis projects XML parse failed: %s "
-                    "(first 200 chars: %r)", e, text[:200])
+                    "(first 200 chars: %r)", e, _scrub(text[:200]))
         return []
     # New schema (2026-05+): <RESULT>/<RESULTSET>/<HIT>
     hits = root.findall(".//HIT")
@@ -235,7 +244,7 @@ async def search_projects(query: str, limit: int = 10) -> list[dict[str, Any]]:
                                params=params)
             if r.status_code != 200:
                 log.warning("ntis project %d: %r",
-                            r.status_code, r.text[:200])
+                            r.status_code, _scrub(r.text[:200]))
                 return []
             return _parse_ntis_projects_response(r.text)
     except Exception as e:
@@ -266,7 +275,7 @@ async def related_content(
             )
             if r.status_code != 200:
                 log.warning("ntis related %d: %r",
-                            r.status_code, r.text[:200])
+                            r.status_code, _scrub(r.text[:200]))
                 return []
             # 연관콘텐츠 returns JSON unlike the other NTIS endpoints
             return _parse_json_records(r.text)
@@ -335,7 +344,7 @@ async def search_outcomes(
                      kind, r.status_code, url)
             if r.status_code != 200:
                 log.warning("ntis outcomes %d: %r",
-                            r.status_code, r.text[:200])
+                            r.status_code, _scrub(r.text[:200]))
                 return []
             return _parse_ntis_projects_response(r.text)
     except Exception as e:
@@ -370,7 +379,7 @@ async def search_research_reports(
             log.info("ntis reports → %d (url=%s)", r.status_code, url)
             if r.status_code != 200:
                 log.warning("ntis reports %d: %r",
-                            r.status_code, r.text[:200])
+                            r.status_code, _scrub(r.text[:200]))
                 return []
             return _parse_ntis_projects_response(r.text)
     except Exception as e:
@@ -405,7 +414,7 @@ async def search_agency_rnd(
             log.info("ntis agency → %d (url=%s)", r.status_code, url)
             if r.status_code != 200:
                 log.warning("ntis agency %d: %r",
-                            r.status_code, r.text[:200])
+                            r.status_code, _scrub(r.text[:200]))
                 return []
             return _parse_ntis_projects_response(r.text)
     except Exception as e:
@@ -440,7 +449,7 @@ async def search_rnd_issues(
             log.info("ntis issues → %d (url=%s)", r.status_code, url)
             if r.status_code != 200:
                 log.warning("ntis issues %d: %r",
-                            r.status_code, r.text[:200])
+                            r.status_code, _scrub(r.text[:200]))
                 return []
             return _parse_ntis_projects_response(r.text)
     except Exception as e:

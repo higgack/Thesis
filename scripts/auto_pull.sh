@@ -281,9 +281,12 @@ fi
     [ -n "$TITLE" ] && echo "title: $TITLE"
 } >>"$LOG"
 
-# Mute the hang watchdog for the whole build + warm-up window (quiet
-# retries rebuild too, so stamp regardless of QUIET).
-date +%s > "$DEPLOY_STAMP_FILE"
+# The hang-watchdog mute (DEPLOY_STAMP_FILE) is stamped only once the
+# pull SUCCEEDS, just before the build — see below. Stamping here, before
+# the pull, re-muted both watchdogs every minute while a pull was stuck
+# (diverged branch / dirty tracked file): this path never reaches the
+# LOCAL==REMOTE branch that runs them, so a hung or CPU-pegged bot went
+# unrestarted for as long as the pull stayed broken.
 
 [ "$QUIET" -eq 1 ] || notify "🚀 배포 시작: ${SUBJECT}"
 
@@ -350,6 +353,8 @@ trap stop_slow_build_notice EXIT
 
 if git pull --ff-only origin "$BRANCH" >>"$LOG" 2>&1; then
     rm -f "$FAIL_LATCH"
+    # Mute the hang watchdog for the whole build + warm-up window.
+    date +%s > "$DEPLOY_STAMP_FILE"
     start_slow_build_notice
     free_disk_if_needed
     if ! compose_up; then
@@ -387,4 +392,10 @@ else
         TAIL=$(tail -15 "$LOG")
         notify "❌ 배포 실패(pull): ${SUBJECT}${NL}${TAIL:0:600}${NL}(같은 SHA는 무음 재시도, 새 푸시가 오면 다시 알림)"
     fi
+    # Nothing was built — the old container is still the live bot, so it
+    # gets the same watchdogs as a no-new-commit minute (both are silent
+    # unless the bot is actually hung / pegged, and keep their own
+    # cooldowns + warm-up guards).
+    check_heartbeat
+    check_cpu_overload
 fi

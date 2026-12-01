@@ -111,7 +111,11 @@ async def summarize_and_extract(
 
     summary, metadata, llm_used = await _summarize_and_extract_impl(
         title, body, doc_type, hint, skip_meta)
-    if llm_used:
+    # metadata == {} with skip_meta False means the extraction FAILED
+    # (_combined_call / _extract_metadata_only fall back to {} on a parse
+    # error or a transient 429). Caching that pinned "no company / tags"
+    # on every later re-ingest of the same content — let it retry instead.
+    if llm_used and (skip_meta or metadata):
         await asyncio.to_thread(
             _meta.summary_cache_remember, key, summary, metadata)
     return summary, metadata

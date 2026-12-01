@@ -100,8 +100,9 @@ def _load() -> dict:
 def record_pending(notify_id: str, message: str,
                    parse_mode: str | None = None) -> bool:
     """Register a new actionable alert. Returns True on insert, False
-    when an unacked entry with the same id already exists (caller
-    typically wants to skip — the alert is already in the resend loop).
+    when an entry with the same id already exists — unacked (already in
+    the resend loop) or acked (the owner silenced it; `delete()` first to
+    re-arm).
     """
     if not notify_id or not message:
         return False
@@ -135,6 +136,13 @@ def _record_pending_locked(notify_id: str, message: str,
                 log.exception("notify_acks message-refresh persist failed")
             return False
         return False  # unchanged + already pending → leave as-is
+    if existing and existing.get("acked"):
+        # Acked = the owner said "stop". Re-inserting here silently undid
+        # that: a recurring check (wiki_daily_budget, every hourly batch)
+        # re-fired right after each ✅, so acking made it louder. A caller
+        # that wants to re-arm after a window deletes the record first
+        # (see bot._check_yt_dlp_health / the wiki budget alert).
+        return False
     if len(data) >= _HARD_CAP:
         # Drop oldest acked entries first to make room
         acked = sorted(

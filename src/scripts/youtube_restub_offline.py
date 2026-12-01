@@ -95,6 +95,11 @@ def main() -> int:
     stub_set = set(stub_ids)
     stub_docs = [d for d in docs if d["id"] in stub_set]
 
+    # Load the retry queue BEFORE deleting anything: if it is unreadable
+    # (_load_queue re-raises with no usable .bak) the docs must survive —
+    # deleting first lost them AND their URLs for good.
+    queue = _load_queue()
+
     # Step 3: vector batch delete + meta single-row deletes.
     chunks_removed = vector.delete_docs(stub_ids)
     for did in stub_ids:
@@ -105,8 +110,7 @@ def main() -> int:
     print(f"[3/4] purged {len(stub_ids)} docs / {chunks_removed} chunks",
           flush=True)
 
-    # Step 4: requeue source URLs (dedup against existing queue).
-    queue = _load_queue()
+    # Step 4: requeue source URLs (dedup against the queue loaded above).
     queued_urls = {it.get("url") for it in queue if it.get("kind") == "url"}
     requeued = 0
     skipped_dup = 0

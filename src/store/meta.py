@@ -736,10 +736,16 @@ def find_by_filename(filename: str) -> dict | None:
     if not filename:
         return None
     with _conn() as c:
+        # Exact tail match, not LIKE on the filename: "_" / "%" in a name
+        # are LIKE wildcards (and LIKE is ASCII case-insensitive), so
+        # "report_1.pdf" matched an already-learned "reportX1.pdf" and the
+        # new file was skipped as already ingested.
         row = c.execute(
             "SELECT * FROM documents "
-            "WHERE source LIKE ? OR source = ? LIMIT 1",
-            (f"tg-doc:%:{filename}", f"local:{filename}"),
+            "WHERE (source LIKE 'tg-doc:%' "
+            "       AND substr(source, -(length(?1) + 1)) = ':' || ?1) "
+            "   OR source = ?2 LIMIT 1",
+            (filename, f"local:{filename}"),
         ).fetchone()
         return dict(row) if row else None
 

@@ -73,7 +73,13 @@ def _load_state() -> dict:
 
 def _save_state(st: dict) -> None:
     tmp = STATE_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(st, ensure_ascii=False))
+    with open(tmp, "w") as f:
+        f.write(json.dumps(st, ensure_ascii=False))
+        f.flush()
+        try:
+            os.fsync(f.fileno())   # this one file decides which index opens
+        except OSError:
+            pass
     os.replace(tmp, STATE_PATH)
 
 
@@ -440,6 +446,20 @@ def _run_at_boot() -> None:
                 and not NEW_DIR.exists()):
             # Fresh install: nothing to carry over, start at 1536.
             _save_state({"status": "done", "fresh": True})
+            return
+        if (not (OLD_DIR / "chroma.sqlite3").exists()
+                and (NEW_DIR / "chroma.sqlite3").exists()):
+            # No old index to migrate FROM, yet a 1536 store exists → it
+            # IS the live store and only the state file was lost/corrupted
+            # (the old data/chroma was deleted 2026-10-23; config.py
+            # re-creates the empty dir). Falling through would rmtree
+            # NEW_DIR below as "partial output" — the only copy of every
+            # vector — and then fail to migrate from nothing.
+            log.warning("chroma state missing but %s holds the live index "
+                        "and no old index exists — restoring status=done",
+                        NEW_DIR.name)
+            _save_state({"status": "done", "recovered": True,
+                         "previous": st})
             return
         attempts = int(st.get("attempts", 0))
         if attempts >= _MAX_ATTEMPTS:

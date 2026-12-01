@@ -1203,8 +1203,22 @@ def render_notes(token: str) -> int:
             f"\x01{n.get('next_due') or ''}\x01{n.get('reps') or 0}"
             f"\x01{n.get('mode') or ''}"
             for n in notes).encode("utf-8")).hexdigest()[:16]
+        # Newest .md mtime: an in-place .md repair/edit changes neither a
+        # notes row nor marks.db, so this outer gate returned 0 before the
+        # per-note _PAGE_STAMPS check (which DOES key on md mtime) could
+        # see it — the 2026-08-27 mermaid-class "md fixed, page stale" bug.
+        # One scandir over ~1k files, ~ms.
+        _md_mt = 0
+        try:
+            with os.scandir(config.DATA_DIR / "notes") as _it:
+                for _e in _it:
+                    if _e.name.endswith(".md"):
+                        _md_mt = max(_md_mt, _e.stat().st_mtime_ns)
+        except OSError:
+            pass
         sig = "-".join([
             _dt.now(_tz(_td(hours=9))).strftime("%Y-%m-%d"),
+            str(_md_mt),
             str(len(notes)),
             str(max((str(n.get("updated") or "") for n in notes),
                     default="")),

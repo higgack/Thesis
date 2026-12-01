@@ -94,7 +94,14 @@ async def _translate_one_batch(batch: list[dict],
         )
         return {}
     out: dict[int, dict] = {}
+    # Model output shape isn't guaranteed: a bare list or a string item
+    # raised AttributeError here (outside any try), which propagated
+    # through gather and failed the whole search with results in hand.
+    if not isinstance(data, dict):
+        return {}
     for item in (data.get("items") or []):
+        if not isinstance(item, dict):
+            continue
         try:
             local_n = int(item.get("n"))
         except (TypeError, ValueError):

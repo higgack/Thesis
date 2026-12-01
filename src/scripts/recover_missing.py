@@ -12,7 +12,7 @@ Per-forward sleep keeps Telegram's outbound rate limit happy
 
 Run:
   docker exec thesis-forward-listener-1 python3 -m src.scripts.recover_missing
-  docker exec thesis-forward-listener-1 python3 -m src.scripts.recover_missing --limit 500 --dry-run
+  docker exec thesis-forward-listener-1 python3 -m src.scripts.recover_missing --limit 500   # dry run is the default
   docker exec thesis-forward-listener-1 python3 -m src.scripts.recover_missing --confirm
 """
 from __future__ import annotations

@@ -55,10 +55,17 @@ _MIN_SAMPLES = int(os.getenv("YTDLP_HEALTH_MIN_SAMPLES", "5"))
 def _atomic_write(data: dict) -> None:
     tmp = _PATH.with_suffix(_PATH.suffix + ".tmp")
     bak = _PATH.with_suffix(_PATH.suffix + ".bak")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(data, ensure_ascii=False))
+        fh.flush()
+        os.fsync(fh.fileno())
+    # copy2, not a rename: moving the live file aside left a window with
+    # no main file, which a crash (or another process's read) turned into
+    # "missing → empty default" — same fix notify_acks._atomic_write has.
     if _PATH.exists():
         try:
-            os.replace(_PATH, bak)
+            import shutil
+            shutil.copy2(_PATH, bak)
         except OSError:
             pass
     os.replace(tmp, _PATH)

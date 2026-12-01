@@ -226,13 +226,20 @@ pats = {
     "Private key block":    re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----'),
 }
 def gl(*a):
+    # -z + NUL split: .split() broke names with spaces, and git's default
+    # core.quotepath escaped non-ASCII names, so both were dropped by the
+    # isfile() check below without being scanned.
     try:
-        return subprocess.run(["git", *a], capture_output=True,
-                              text=True).stdout.split()
+        out = subprocess.run(["git", "-c", "core.quotepath=off", *a, "-z"],
+                             capture_output=True, text=True).stdout
+        return [x for x in out.split("\0") if x]
     except Exception:
         return []
+# + untracked (not ignored) files: a brand-new file holding a token was
+# invisible here until `git add`, though section 1 already sees it.
 files = (set(gl("ls-files")) | set(gl("diff", "--cached", "--name-only"))
-         | set(gl("diff", "--name-only")))
+         | set(gl("diff", "--name-only"))
+         | set(gl("ls-files", "--others", "--exclude-standard")))
 SELF = {"scripts/preflight.sh"}
 hits = []
 for f in sorted(files):
@@ -309,7 +316,12 @@ for path in sorted(pathlib.Path("src").rglob("*.py")):
                 stack.append(child)
 
 if not WRITERS:
-    print("  \033[33mskipped — could not parse src/store/meta.py\033[0m")
+    # Used to print "skipped" and then fall through to the green line
+    # below with exit 0 — a lost guard (meta.py renamed _wconn, or a
+    # parse failure) passed this BLOCKING check silently.
+    print("  \033[31mFAIL — no _wconn() writers found in src/store/meta.py "
+          "(renamed?) — this check can't run; fix the parser above\033[0m")
+    sys.exit(1)
 elif bad:
     print("  \033[31mFAIL — meta.db writer called directly on the event loop:\033[0m")
     for f, l, c, inside in sorted(set(bad)):

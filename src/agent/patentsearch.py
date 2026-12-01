@@ -231,8 +231,8 @@ async def _kipris_by_applicant(applicant: str, limit: int) -> list[dict]:
         r = await c.get(_KIPRIS_API + _KIPRIS_APPLICANT_PATH, params=params)
         if r.status_code != 200:
             log.warning(
-                "kipris %d on applicant search — key_prefix=%r body=%r",
-                r.status_code, key[:8], r.text[:300].replace("\n", " "),
+                "kipris %d on applicant search — body=%r",
+                r.status_code, r.text[:300].replace("\n", " "),
             )
             r.raise_for_status()
     try:
@@ -818,7 +818,9 @@ async def _epo_search(query: str, limit: int) -> list[dict]:
     token = await _epo_token()
     if not token:
         return []
-    q = query.strip()
+    # A '"' inside the term closed the CQL string early → EPO 400 → []
+    # ("no patents") for a valid query like 5" wafer.
+    q = query.replace('"', " ").strip()
     if not q:
         return []
     cql = f'txt="{q}"' if " " in q else f"txt={q}"
@@ -929,13 +931,13 @@ def _build_cql(query: str, applicant: str = "", inventor: str = "",
     """Compose a CQL string from optional filters. The text part is
     required; everything else is AND-joined when present."""
     parts: list[str] = []
-    q = query.strip()
+    q = query.replace('"', " ").strip()   # see _epo_search: '"' breaks CQL
     if q:
         parts.append(f'txt="{q}"' if " " in q else f"txt={q}")
     if applicant:
-        parts.append(f'pa="{applicant.strip()}"')
+        parts.append(f'pa="{applicant.replace(chr(34), " ").strip()}"')
     if inventor:
-        parts.append(f'in="{inventor.strip()}"')
+        parts.append(f'in="{inventor.replace(chr(34), " ").strip()}"')
     if ipc:
         parts.append(f"ic={ipc.strip()}")
     if country:
@@ -1025,7 +1027,9 @@ async def _epo_search_bulk(query: str, max_count: int = 400) -> list[dict]:
     token = await _epo_token()
     if not token:
         return []
-    q = query.strip()
+    # A '"' inside the term closed the CQL string early → EPO 400 → []
+    # ("no patents") for a valid query like 5" wafer.
+    q = query.replace('"', " ").strip()
     if not q:
         return []
     cql = f'txt="{q}"' if " " in q else f"txt={q}"
@@ -1034,6 +1038,7 @@ async def _epo_search_bulk(query: str, max_count: int = 400) -> list[dict]:
     seen: set[str] = set()
     cursor = 1
     page_size = 100
+    refreshed_401 = False
     while cursor <= max_count:
         end = min(cursor + page_size - 1, max_count)
         range_hdr = f"{cursor}-{end}"
@@ -1057,11 +1062,21 @@ async def _epo_search_bulk(query: str, max_count: int = 400) -> list[dict]:
             # total result count — totally fine for the last page.
             break
         if r.status_code == 401:
+            # One refresh per page. A credential the token endpoint accepts
+            # but the search service rejects (app not authorised for biblio)
+            # returned 401 forever: mint → retry → 401, an endless loop
+            # hammering EPO and holding the command (_epo_search caps at 1).
+            if refreshed_401:
+                log.warning("epo bulk %s: 401 again after token refresh — "
+                            "giving up", range_hdr)
+                break
+            refreshed_401 = True
             _EPO_TOKEN_CACHE["expires_at"] = 0
             token = await _epo_token()
             if not token:
                 break
             continue
+        refreshed_401 = False
         if r.status_code != 200:
             log.warning("epo bulk %s: %d %r",
                         range_hdr, r.status_code, r.text[:200])

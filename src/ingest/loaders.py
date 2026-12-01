@@ -147,14 +147,22 @@ def login_only_hint(url: str) -> str | None:
     return None
 
 
+def _host_in_blocklist(host: str) -> bool:
+    """Exact host or a subdomain of a listed host. Was a substring test,
+    which blocked unrelated sites silently (status "blocked", no /failed
+    row): "x.com" hit dropbox.com/linux.com, "ft.com" hit
+    learn.microsoft.com/swift.com."""
+    host = (host or "").lower().split("@")[-1].split(":")[0].rstrip(".")
+    return any(host == h or host.endswith("." + h) for h in _BLOCKED_HOSTS)
+
+
 def _is_blocked_host(url: str) -> bool:
     """True if url's host matches the _BLOCKED_HOSTS list. Used by
     pipeline.ingest_url to short-circuit BEFORE the failure log gets
     touched, so blocked URLs no longer accumulate in /failed."""
     try:
         from urllib.parse import urlparse
-        host = urlparse(url).netloc.lower()
-        return any(h in host for h in _BLOCKED_HOSTS)
+        return _host_in_blocklist(urlparse(url).netloc)
     except Exception:
         return False
 
@@ -257,7 +265,12 @@ async def load_url(url: str) -> tuple[str, str, str | None, list[str]]:
         t, b, h = await load_youtube(yt, url)
         return t, b, h, []
     if m := _ARXIV_RE.search(url):
-        t, b, h = await load_arxiv(m.group(1))
+        # "/pdf/2401.12345.pdf" — the id class [\w.\-] swallows ".pdf",
+        # and the API returns an error entry for "2401.12345.pdf".
+        _aid = m.group(1)
+        if _aid.lower().endswith(".pdf"):
+            _aid = _aid[:-4]
+        t, b, h = await load_arxiv(_aid)
         return t, b, h, []
     if _is_reddit(url):
         # Reddit's public .json endpoint returns the post + comments without
@@ -282,8 +295,7 @@ async def load_url(url: str) -> tuple[str, str, str | None, list[str]]:
                 return dt or url[:200], db, dh, []
     try:
         from urllib.parse import urlparse
-        host = urlparse(url).netloc.lower()
-        if any(h in host for h in _BLOCKED_HOSTS):
+        if _host_in_blocklist(urlparse(url).netloc):
             return "", "", None, []  # short-circuit; downstream says empty
     except Exception:
         pass
@@ -890,7 +902,10 @@ async def load_youtube(video_id: str, url: str) -> tuple[str, str, str | None]:
     # blocked on cloud IPs but free + zero deps. v1.0 of the library
     # made `list_transcripts` an instance method (was classmethod on
     # 0.x); we support both by detecting the legacy attribute first.
-    try:
+    # The library is synchronous `requests` — run it in a thread. Inline
+    # it held the event loop (every Telegram command) for each request,
+    # and on a bot-walled datacenter IP those calls are slow + retried.
+    def _transcript_api_fetch() -> str:
         if hasattr(YouTubeTranscriptApi, "list_transcripts"):
             # 0.x API
             transcripts = YouTubeTranscriptApi.list_transcripts(video_id)
@@ -899,13 +914,15 @@ async def load_youtube(video_id: str, url: str) -> tuple[str, str, str | None]:
             except Exception:
                 t = next(iter(transcripts))
             entries = t.fetch()
-            text = "\n".join(e["text"] for e in entries)
-        else:
-            # 1.x API — instance method, returns FetchedTranscript
-            # iterable of snippets with .text attribute.
-            api = YouTubeTranscriptApi()
-            fetched = api.fetch(video_id, languages=["ko", "en"])
-            text = "\n".join(s.text for s in fetched)
+            return "\n".join(e["text"] for e in entries)
+        # 1.x API — instance method, returns FetchedTranscript
+        # iterable of snippets with .text attribute.
+        api = YouTubeTranscriptApi()
+        fetched = api.fetch(video_id, languages=["ko", "en"])
+        return "\n".join(s.text for s in fetched)
+
+    try:
+        text = await asyncio.to_thread(_transcript_api_fetch)
         if text.strip():
             return title, text.strip(), description
     except Exception as e:
@@ -1475,14 +1492,33 @@ def _ocr_pdf_pages(path: Path, max_pages: int = 80, dpi: int = OCR_DPI,
             else:
                 batch_results = _run_batch(work_items, 0, total)
 
+            ocr_errors = 0
             for page_idx, text in batch_results:
+                if text and text.startswith("[OCR error"):
+                    # A failed Vision call (429/503/…) used to be stored as
+                    # page text: the doc was summarised + embedded as
+                    # "[OCR error: ClientError …]" and never reached
+                    # /failed. Dropped here so an all-error PDF yields an
+                    # empty body (→ /failed + retry) like any empty one.
+                    ocr_errors += 1
+                    continue
                 if text:
                     pages_out.append((page_idx, f"-- Page {page_idx} --\n{text}"))
                 ocrd += 1
+            if ocr_errors:
+                log.warning("Vision OCR failed on %d/%d pages of %s",
+                            ocr_errors, len(batch_results), path.name)
 
         # Sort by page index so output order matches reading order.
         pages_out.sort(key=lambda t: t[0])
         pages_out_str = [t[1] for t in pages_out]
+        # The truncation / render-error markers alone are not content: an
+        # all-blank range used to come back as just "-- Page N+ truncated
+        # --", which looked non-empty, so extend_pdf_ocr stored a junk
+        # chunk and an image-only PDF became a marker-only doc.
+        if not any(not (t.endswith(" truncated --") or "[render error:" in t)
+                   for t in pages_out_str):
+            pages_out_str = []
     finally:
         doc.close()
     if cached_hits or blank_skips:
@@ -1709,7 +1745,11 @@ async def _load_pdf_from_bytes(data: bytes, source_url: str) -> tuple[str, str, 
     import tempfile
     from urllib.parse import urlparse, unquote
     parsed = urlparse(source_url)
-    fname = unquote(Path(parsed.path).name) or "document"
+    # .name AFTER unquote: "..%2F..%2Fx.pdf" decodes to "../../x.pdf",
+    # which joined below wrote (then unlinked) a file outside tmpdir.
+    fname = Path(unquote(Path(parsed.path).name)).name or "document"
+    if fname in (".", ".."):
+        fname = "document"
     if not fname.lower().endswith(".pdf"):
         fname = (fname or "document") + ".pdf"
     tmpdir = Path(tempfile.mkdtemp(prefix="urlpdf_"))

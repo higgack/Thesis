@@ -15,6 +15,7 @@ normal brain-ingest path, so study material never pollutes the wiki.
 """
 from __future__ import annotations
 
+import html as _html
 import logging
 import os
 import re
@@ -323,7 +324,7 @@ async def handle_study_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             await ctx.bot.send_message(
                 owner,
-                f"📒 <b>{src_label}</b>\n노트 방식을 골라줘:",
+                f"📒 <b>{_html.escape(src_label)}</b>\n노트 방식을 골라줘:",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("📝 일반",
@@ -558,7 +559,11 @@ async def _process_study_post_inner(msg, ctx: ContextTypes.DEFAULT_TYPE,
                     note_ids.append(nid)
         # 1) Attached document (pdf/office) → download + ingest.
         if doc and (doc.file_name or "").lower().rsplit(".", 1)[-1] in _DOC_EXTS:
-            dest = config.DATA_DIR / "files" / (doc.file_name or f"{doc.file_id}.bin")
+            # Final component only — a sender-controlled "../" name would
+            # otherwise write outside data/files.
+            from pathlib import Path as _SafeP
+            dest = config.DATA_DIR / "files" / (
+                _SafeP(doc.file_name or "").name or f"{doc.file_id}.bin")
             tf = await ctx.bot.get_file(doc.file_id)
             await tf.download_to_drive(str(dest))
             nid = await channel.ingest_file(dest, mode=mode)
@@ -598,7 +603,11 @@ async def _process_study_post_inner(msg, ctx: ContextTypes.DEFAULT_TYPE,
             n = store.get_note(nid)
             title = (n or {}).get("title") or nid
             link = _dash_link(nid)
-            return f"• <b>{title}</b>" + (f"\n  🔗 {link}" if link else "")
+            # Escaped: an LLM/source title like "P/E < 10 전략" made
+            # Telegram reject the edit — the owner stayed on "노트 만드는
+            # 중…" although the note was saved.
+            return (f"• <b>{_html.escape(str(title))}</b>"
+                    + (f"\n  🔗 {_html.escape(link, quote=False)}" if link else ""))
 
         lines: list[str] = []
         if fresh:
@@ -612,23 +621,23 @@ async def _process_study_post_inner(msg, ctx: ContextTypes.DEFAULT_TYPE,
             lines.extend(_entry(x) for x in skipped)
         out = "\n".join(lines)
     elif err:
-        out = f"⚠️ 노트 생성 실패: {err}"
+        out = f"⚠️ 노트 생성 실패: {_html.escape(err)}"
     elif urls:
         # A link was given but its content couldn't be extracted — say so
         # honestly rather than fabricating a note from the link preview.
         from ..ingest.loaders import login_only_hint
         hint = next((h for u in urls if (h := login_only_hint(u))), None)
-        out = (f"⚠️ 링크 본문을 못 가져왔어 ({src_label})\n" + (
+        out = (f"⚠️ 링크 본문을 못 가져왔어 ({_html.escape(src_label)})\n" + (
                f"{hint}." if hint else
                "JS 렌더링/로그인 전용/차단 페이지일 수 있어. 잠시 후 다시 "
                "시도하거나, 원문 본문을 복사해서 텍스트로 붙여넣어줘. "
                "(미리보기 요약으로 가짜 노트를 만들지 않으려고 일부러 중단함)"))
     elif voice or audio or video:
-        out = (f"⚠️ 노트를 못 만들었어 ({src_label})\n"
+        out = (f"⚠️ 노트를 못 만들었어 ({_html.escape(src_label)})\n"
                "음성 전사(STT)/영상 분석이 비었어 — 무음/음악 위주거나 "
                "전사 실패일 수 있어. 다시 보내보거나 짧게 잘라서 시도해봐.")
     else:
-        out = (f"⚠️ 노트를 못 만들었어 ({src_label})\n"
+        out = (f"⚠️ 노트를 못 만들었어 ({_html.escape(src_label)})\n"
                "본문이 너무 짧거나 추출 실패 — 스캔 PDF/이미지거나 차단 호스트일 수 "
                "있어. 텍스트가 살아있는 자료/URL로 다시 시도해봐.")
     log.info("study post done: %s → %d note(s)%s",

@@ -2282,6 +2282,12 @@ def _render_commands_page(token: str, lookup_guide: str,
 # full detail-page rebuild on (re)start (propagating any template/token
 # change) and then only emit new pages incrementally.
 _FIRST_RUN = True
+# q-<id>.html → fingerprint of the memo/alarm baked into it. Detail pages
+# were rewritten only when missing, but they embed the current memo in
+# their textarea: after a memo saved elsewhere (index card, Telegram) the
+# page still showed the old/empty text, and pressing 저장 there POSTed
+# that stale text over the real memo.
+_DETAIL_MARK_FP: dict[str, str] = {}
 
 
 def regenerate() -> None:
@@ -2423,13 +2429,33 @@ def regenerate() -> None:
         # afterwards just the ids whose file is missing (new Q&As).
         full = _FIRST_RUN
         written = 0
+        try:
+            from ..store import marks as _dm
+            _qmemos = _dm.memos("qna")
+            _qalarms = _dm.alarm_map("qna")
+        except Exception:
+            _qmemos, _qalarms = {}, {}
+        import hashlib as _dhl
         for it in rows:
-            fname = target / f"q-{int(it['id'])}.html"
-            if full or not fname.exists():
-                dtmp = target / f"{fname.name}.{pid}.tmp"
-                dtmp.write_text(_render_detail(it, token), encoding="utf-8")
-                os.replace(dtmp, fname)
-                written += 1
+            # Per-row guard: one bad row used to abort the whole tick, so
+            # the wiki/notes/KG/universe renders below never ran again.
+            try:
+                _qid = str(it["id"])
+                fname = target / f"q-{int(it['id'])}.html"
+                mfp = _dhl.sha1((
+                    (_qmemos.get(_qid) or "").strip() + "\x00"
+                    + repr(sorted((_qalarms.get(_qid) or {}).items()))
+                ).encode("utf-8")).hexdigest()[:12]
+                if (full or not fname.exists()
+                        or _DETAIL_MARK_FP.get(_qid, mfp) != mfp):
+                    dtmp = target / f"{fname.name}.{pid}.tmp"
+                    dtmp.write_text(_render_detail(it, token), encoding="utf-8")
+                    os.replace(dtmp, fname)
+                    written += 1
+                _DETAIL_MARK_FP[_qid] = mfp
+            except Exception:
+                log.exception("dashboard detail page failed (id=%r)",
+                              it.get("id") if isinstance(it, dict) else it)
         if written:
             log.info("dashboard: wrote %d detail page(s)%s", written,
                      " (full rebuild)" if full else "")

@@ -638,7 +638,7 @@ nd.call(d3.drag()
 // ---- panel
 const panel=document.getElementById('panel');
 let selected=null;
-function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML;}
+function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function openPanel(d){
   // spotlight: only the previously- and newly-selected elements change.
   // The dimming of everything else is one class on the container, and
@@ -648,7 +648,7 @@ function openPanel(d){
   document.getElementById('ptitle').textContent=d.label;
   document.getElementById('pmeta').textContent=
     `문서 ${d.docs}편`+(d.up?` · 갱신 ${d.up}`:'');
-  let h=`<a class="wikibtn" href="${d.url}">📚 위키 페이지 열기</a>`;
+  let h=`<a class="wikibtn" href="${esc(d.url)}">📚 위키 페이지 열기</a>`;
   // Which topics this star is actually wired to. Until now the only way
   // to read that was to trace the lines by eye, which is the one thing
   // the map is for. Weight-desc, click to jump.
@@ -682,10 +682,10 @@ function openPanel(d){
         : `<b>${esc(VOCAB[i])}</b>`;};
     d.rels.forEach(r=>{h+=`<div class="rel">${ent(r[0])} <span class="rr">—${esc(VOCAB[r[1]])}→</span> ${ent(r[2])}</div>`;});}
   if(d.notes&&d.notes.length){h+=`<div class="sec">📒 관련 학습노트</div>`;
-    d.notes.forEach(n=>{h+=`<a class="pitem" href="${n.u}">${esc(n.t)}${n.c?`<div class="pd">${esc(n.c)}</div>`:''}</a>`;});}
+    d.notes.forEach(n=>{h+=`<a class="pitem" href="${esc(n.u)}">${esc(n.t)}${n.c?`<div class="pd">${esc(n.c)}</div>`:''}</a>`;});}
   if(d.srcs&&d.srcs.length){h+=`<div class="sec">📄 소스 문서 (${d.docs}편${d.srcs.length<d.docs?', 최근 '+d.srcs.length:''})</div>`;
     d.srcs.forEach(s=>{h+=s.u
-      ?`<a class="pitem" href="${s.u}" target="_blank" rel="noopener">${esc(s.t)}<div class="pd">${esc(s.d)}</div></a>`
+      ?`<a class="pitem" href="${esc(s.u)}" target="_blank" rel="noopener">${esc(s.t)}<div class="pd">${esc(s.d)}</div></a>`
       :`<div class="pitem">${esc(s.t)}<div class="pd">${esc(s.d)}</div></div>`;});}
   document.getElementById('plist').innerHTML=h;
   document.getElementById('plist').scrollTop=0;
@@ -825,16 +825,25 @@ def _pre_signature() -> str | None:
         idx_path = config.DATA_DIR / "wiki_index.json"
         parts = [str(idx_path.stat().st_mtime_ns) if idx_path.exists()
                  else "0"]
-        for db, table in (("kg.db", "edges"), ("notes.db", "notes"),
-                          ("meta.db", "documents")):
+        # COUNT(*) alone missed in-place changes (AGENTS.md: "row count
+        # alone is wrong"): a re-ingest swapping a doc's URL, a note's
+        # title/category edit. The newest timestamp rides along — the
+        # same pair meta.documents_signature() uses. KG edges stay
+        # count-only: their in-place rewrites (merge sweeps) run at boot,
+        # when this process's cache is empty anyway.
+        for db, sql in (
+                ("kg.db", "SELECT COUNT(*) FROM edges"),
+                ("notes.db", "SELECT COUNT(*) || '/' || "
+                             "COALESCE(MAX(updated), '') FROM notes"),
+                ("meta.db", "SELECT COUNT(*) || '/' || "
+                            "COALESCE(MAX(ingested_at), '') FROM documents")):
             p = config.DATA_DIR / db
             if not p.exists():
                 parts.append("0")
                 continue
             c = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5)
             try:
-                parts.append(str(c.execute(
-                    f"SELECT COUNT(*) FROM {table}").fetchone()[0]))
+                parts.append(str(c.execute(sql).fetchone()[0]))
             finally:
                 c.close()
         return "-".join(parts)
@@ -855,7 +864,6 @@ def render_universe(token: str) -> int:
     payload = _build_payload()
     if payload is None:
         return 0
-    _LAST_PRE = pre
     _t_emit = time.monotonic()
     sig = hashlib.sha1(json.dumps(
         payload, ensure_ascii=False, sort_keys=True,
@@ -863,6 +871,7 @@ def render_universe(token: str) -> int:
     base = Path(config.DATA_DIR) / "dashboard" / token / "universe"
     out = base / "index.html"
     if sig == _LAST_SIG and out.exists():
+        _LAST_PRE = pre
         return 0
     base.mkdir(parents=True, exist_ok=True)
     html_text = _render_html(payload, token)
@@ -870,7 +879,11 @@ def render_universe(token: str) -> int:
     tmp = base / f"index.html.{pid}.tmp"
     tmp.write_text(html_text, encoding="utf-8")
     os.replace(tmp, out)
+    # Both stamps only AFTER the page is on disk: setting _LAST_PRE before
+    # the write meant a failed write (disk full) left the old page in
+    # place and every later tick skipped it as "inputs unchanged".
     _LAST_SIG = sig
+    _LAST_PRE = pre
     _MS["emit"] = (time.monotonic() - _t_emit) * 1000.0
     global _TIMING_LOGGED
     total = (time.monotonic() - _t0) * 1000.0

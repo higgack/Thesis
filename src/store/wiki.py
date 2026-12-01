@@ -250,7 +250,12 @@ def mark_digest_sent() -> None:
 # ----------------------------------------------------------------------
 
 def _atomic_write_json(path: Path, data) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    # Per-writer tmp name: the index/alias/failed files are written from
+    # the loop AND from backfill threads without one shared lock; a shared
+    # "<file>.tmp" let two writers truncate/interleave the same tmp and
+    # os.replace a corrupt file into place.
+    tmp = path.with_suffix(
+        f"{path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
     bak = path.with_suffix(path.suffix + ".bak")
     # fsync before replace: without it a host crash can replace the file
     # with an unsynced (possibly empty) tmp. copy2 instead of moving the
@@ -1115,7 +1120,11 @@ def merge_topics(keep: str, absorb: str) -> dict:
     new_ids = absorb_ids - keep_ids
 
     merged_ids = sorted(keep_ids | absorb_ids)
-    rec_keep["doc_ids"] = merged_ids
+    # keep's doc_ids stay as they are: the absorbed docs are re-enqueued
+    # below and run_batch adds them once merged. Writing the union here
+    # made run_batch see them as "already merged" and drop them — the
+    # absorbed page was deleted and its content never reached `keep`.
+    rec_keep["doc_ids"] = sorted(keep_ids)
     rec_keep["updated"] = _now_kst_iso()
     rec_keep["claims"] = (rec_keep.get("claims") or 0) + (rec_absorb.get("claims") or 0)
 
@@ -1784,7 +1793,13 @@ def _backup_page(topic: str, content: str) -> None:
         # lexicographically by timestamp (fixed-width %Y%m%d_%H%M%S), so a
         # plain reverse name-sort is a correct newest-first order.
         keep = int(_flag("WIKI_HISTORY_KEEP_PER_TOPIC", 20))
-        snaps = sorted(hist_dir.glob(f"{safe}_*.md"), reverse=True)
+        # Exact "<safe>_YYYYMMDD_HHMMSS.md" only: the bare "<safe>_*.md"
+        # glob also caught a prefix-sharing topic's files ("삼성전자" vs
+        # "삼성전자 DS" → 삼성전자_DS_…), and those sort first, so pruning
+        # one topic could delete the other's — or its own fresh — history.
+        own = re.compile(re.escape(safe) + r"_\d{8}_\d{6}\.md")
+        snaps = sorted((p for p in hist_dir.glob(f"{safe}_*.md")
+                        if own.fullmatch(p.name)), reverse=True)
         for stale in snaps[keep:]:
             stale.unlink(missing_ok=True)
     except Exception:
@@ -1934,7 +1949,37 @@ async def _merge_topic(topic: str, docs: list[dict]) -> dict:
     return _append_docs(topic, existing, docs)
 
 
-async def run_batch() -> dict:
+# One batch at a time. The hourly job, a post-deploy drain resume and
+# /wiki_run · /wiki_drain each called run_batch() with nothing between
+# them: two batches read the same queue snapshot, merged the same docs
+# twice (duplicate dated sections, double LLM cost) and rewrote the
+# queue over each other, dropping items enqueued in between.
+_BATCH_LOCK: asyncio.Lock | None = None
+
+
+def _batch_lock() -> asyncio.Lock:
+    global _BATCH_LOCK
+    if _BATCH_LOCK is None:   # created lazily on the running loop
+        _BATCH_LOCK = asyncio.Lock()
+    return _BATCH_LOCK
+
+
+async def run_batch(wait: bool = False) -> dict:
+    """Serialised entry point for _run_batch_unlocked. With wait=False
+    (hourly job, /wiki_run) a batch already in progress makes this one a
+    no-op returning status "busy"; drain_queue passes wait=True so its
+    loop queues behind the running batch instead of ending early."""
+    lock = _batch_lock()
+    if lock.locked() and not wait:
+        log.info("wiki batch skipped: another batch is running")
+        return {"status": "busy", "started": _now_kst_iso(), "topics": 0,
+                "pages": 0, "docs": 0, "contradictions": 0,
+                "budget_blocked": False, "remaining_in_queue": queue_size()}
+    async with lock:
+        return await _run_batch_unlocked()
+
+
+async def _run_batch_unlocked() -> dict:
     """Nightly job: drain the queue topic-by-topic, merging each into its
     wiki page. Bounded by per-run caps AND a hard daily ₩ budget; resume-
     safe (the queue is rewritten after every topic, so a crash — or a
@@ -1975,6 +2020,7 @@ async def run_batch() -> dict:
         if not isinstance(it, dict):
             continue
         raw = it.get("topic") or "기타"
+        it["_qtopic"] = raw   # the queue file's own topic, for cleanup
         resolved = resolve_topic(raw) if raw != "기타" else raw
         if resolved != raw:
             it["topic"] = resolved
@@ -2003,14 +2049,23 @@ async def run_batch() -> dict:
     throttle = float(_flag("WIKI_BATCH_THROTTLE_SEC", 1.0))
 
     processed_doc_ids: set[str] = set()
+    # Queue cleanup keys on (doc_id, queue topic), not doc_id alone: a doc
+    # queued under two topics (company="삼성전자, SK하이닉스") lost its
+    # second entry the moment the first topic merged, so it never reached
+    # the second page when that topic was capped, budget-blocked or failed.
+    processed_pairs: set[tuple] = set()
+
+    def _mark(d: dict) -> None:
+        did = d.get("doc_id")
+        if did:
+            processed_doc_ids.add(did)
+            processed_pairs.add((did, d.get("_qtopic") or d.get("topic") or "기타"))
 
     # Drop the catch-all "기타" bucket — unclassified docs have no
     # coherent theme and produce an unreadable mega-page.  Mark their
     # doc_ids as processed so they're removed from the queue file.
     for d in by_topic.pop("기타", []):
-        did = d.get("doc_id")
-        if did:
-            processed_doc_ids.add(did)
+        _mark(d)
 
     # Stable order: biggest topics first so a capped run does the most
     # impactful merges; remaining topics survive in the queue for next run.
@@ -2039,7 +2094,8 @@ async def run_batch() -> dict:
         new_docs = [d for d in docs
                     if d.get("doc_id") not in existing_ids]
         if not new_docs:
-            processed_doc_ids.update(d.get("doc_id") for d in docs)
+            for d in docs:
+                _mark(d)
             log.info("wiki skip %s: all %d docs already merged", topic, len(docs))
             continue
         task_list.append((topic, new_docs[:max_docs]))
@@ -2070,7 +2126,8 @@ async def run_batch() -> dict:
             results.append(res)
             if res.get("ok"):
                 merged_ids = [d["doc_id"] for d in use_docs]
-                processed_doc_ids.update(merged_ids)
+                for d in use_docs:
+                    _mark(d)
                 existed = topic in idx
                 rec = idx.get(topic) or {"doc_ids": []}
                 seen = set(rec.get("doc_ids") or [])
@@ -2112,7 +2169,8 @@ async def run_batch() -> dict:
                 cur = []
             remaining = [it for it in cur
                          if isinstance(it, dict)
-                         and it.get("doc_id") not in processed_doc_ids]
+                         and (it.get("doc_id"), it.get("topic") or "기타")
+                         not in processed_pairs]
             _atomic_write_json(_QUEUE_PATH, remaining)
         idx_disk = _load_json(_INDEX_PATH, {})
         if not isinstance(idx_disk, dict):
@@ -2135,7 +2193,8 @@ async def run_batch() -> dict:
             if isinstance(final_q, list):
                 remaining = [it for it in final_q
                              if isinstance(it, dict)
-                             and it.get("doc_id") not in processed_doc_ids]
+                             and (it.get("doc_id"), it.get("topic") or "기타")
+                             not in processed_pairs]
                 if len(remaining) < len(final_q):
                     _atomic_write_json(_QUEUE_PATH, remaining)
 
@@ -2185,7 +2244,7 @@ async def drain_queue(on_progress=None) -> list[dict]:
     cancelled = False
     try:
         while True:
-            summary = await run_batch()
+            summary = await run_batch(wait=True)
             results.append(summary)
             if on_progress:
                 try:

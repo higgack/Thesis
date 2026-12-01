@@ -118,17 +118,25 @@ def _row_to_dict(row: tuple) -> dict:
     return d
 
 
+def _like_pattern(text: str) -> str:
+    """Substring LIKE pattern with the user's own %, _ and \\ taken
+    literally (pair with ESCAPE '\\'). Unescaped, "/forget_qna_search _"
+    became "%_%" — matching every row, i.e. wiping the whole archive."""
+    t = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{t}%"
+
+
 def recent(limit: int = 100, offset: int = 0,
            search: str | None = None) -> list[dict]:
     """Newest first. `search` does case-insensitive substring match
     over both question and answer."""
     with _conn() as c:
         if search:
-            like = f"%{search}%"
+            like = _like_pattern(search)
             cur = c.execute(
                 "SELECT id, ts, question, answer, sources, tools, "
                 "model, warning, important, cost_krw FROM qna "
-                "WHERE question LIKE ? OR answer LIKE ? "
+                "WHERE question LIKE ? ESCAPE '\\' OR answer LIKE ? ESCAPE '\\' "
                 "ORDER BY ts DESC LIMIT ? OFFSET ?",
                 (like, like, int(limit), int(offset)),
             )
@@ -216,11 +224,12 @@ def delete_search(keyword: str) -> int:
     (case-insensitive substring). Returns rows affected."""
     if not keyword:
         return 0
-    like = f"%{keyword}%"
+    like = _like_pattern(keyword)
     try:
         with _conn() as c:
             cur = c.execute(
-                "DELETE FROM qna WHERE question LIKE ? OR answer LIKE ?",
+                "DELETE FROM qna WHERE question LIKE ? ESCAPE '\\' "
+                "OR answer LIKE ? ESCAPE '\\'",
                 (like, like),
             )
             return cur.rowcount

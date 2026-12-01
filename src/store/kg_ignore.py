@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from .. import config
@@ -26,13 +27,22 @@ _KST = timezone(timedelta(hours=9))
 _SEP = "\x1f"
 
 
-def _conn() -> sqlite3.Connection:
+@contextmanager
+def _conn():
+    """Commit AND close. Callers use `with _conn() as c:` — a bare
+    sqlite3.Connection's own context manager only commits, so every
+    call (all_sigs() runs once per add_edges batch) leaked a connection
+    until GC (AGENTS.md「Resume-safety」; kg._conn is the reference)."""
     c = sqlite3.connect(str(_DB), timeout=30)
-    c.execute("PRAGMA journal_mode=WAL")
-    c.execute(
-        "CREATE TABLE IF NOT EXISTS ignored("
-        " sig TEXT PRIMARY KEY, src TEXT, rel TEXT, dst TEXT, ts TEXT)")
-    return c
+    try:
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS ignored("
+            " sig TEXT PRIMARY KEY, src TEXT, rel TEXT, dst TEXT, ts TEXT)")
+        yield c
+        c.commit()
+    finally:
+        c.close()
 
 
 def sig(src: str, rel: str, dst: str) -> str:

@@ -150,9 +150,14 @@ async def search_my_brain(query: str, k: int = 10) -> dict:
             break
 
     out = []
+    # One batched read off the loop (same fix compare_papers already has):
+    # up to k sync get_doc() connections ran on the event loop, each able
+    # to wait out a 30s busy timeout under ingest write load.
+    docs_by_id = await asyncio.to_thread(
+        meta.get_docs_batch, [h["metadata"]["doc_id"] for h in merged[:k]])
     for h in merged[:k]:
         doc_id = h["metadata"]["doc_id"]
-        doc = meta.get_doc(doc_id) or {}
+        doc = docs_by_id.get(doc_id) or {}
         item = {
             "doc_id": doc_id,
             "title": doc.get("title", ""),
@@ -172,7 +177,7 @@ async def search_my_brain(query: str, k: int = 10) -> dict:
     # at worst nothing changes. Self-guarded so it can't break a query.
     try:
         from ..store import wiki
-        wctx = wiki.wiki_context(query, max_chars=2500)
+        wctx = await asyncio.to_thread(wiki.wiki_context, query, max_chars=2500)
         if wctx:
             out.insert(0, {
                 "doc_id": f"wiki:{wctx['topic']}",
