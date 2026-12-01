@@ -779,6 +779,15 @@ other project modules into it beyond `config` and lazy `kg_ignore`.
   attributes one entity's edges to another. "메타" is a known-risk entry
   (also the Korean prefix of "meta-") the user accepted on 2026-08-20.
   History + counts: `docs/incidents/kg-canonicalization-and-aliases.md`.
+- **`_CORP_SUFFIXES` strips English suffixes only as a word at the END**
+  (2026-12-01; it used to strip "Inc/Corp/Ltd" anywhere — Incyte→"yte").
+  The fix newly merged ~264 groups (~2,750 edges, e.g. Intel ← Intel
+  Corporation) after an owner-reviewed dry run of all 285 groups.
+  **`_NO_SUFFIX_MERGE`** keeps 21 bare names (News, Target, SDI, M3, S-1,
+  Nasdaq …) from absorbing their "<name> Corporation" form — they are
+  common words or other entities here. Changing the regex or that set
+  re-keys entities → irreversible boot-sweep merges: dry-run and confirm
+  with the owner first, same as an alias.
 - **Adding a term to `_ENT_STOP` DELETES data.** `purge_junk()` runs at
   every boot (`bot.py`) and removes every edge touching a stopword
   entity, so a one-word edit is an irreversible mass delete: "투자자"

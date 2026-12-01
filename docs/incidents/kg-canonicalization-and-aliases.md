@@ -44,3 +44,24 @@ Moved VERBATIM out of `AGENTS.md` (`## Knowledge graph, bullets 'Entity canonica
   graph can re-extract, a wrong alias silently attributes one entity's
   edges to another. Do NOT generalize it into automatic synonym merging
   — the paragraph above still holds for everything else.
+
+## 2026-12-01 — corp-suffix rule anchored + `_NO_SUFFIX_MERGE`
+
+- **Bug** (full code review): `_CORP_SUFFIXES` had no word boundaries, so
+  `_canon_key` cut "Inc/Corp/Ltd" out of the middle of names — "Incyte"→
+  "yte", "Lincoln"→"Loln", "Incheon"→"heon", and "Intel Corporation"→
+  "Intel oration", which therefore never joined "Intel".
+- **Dry run** (read-only, live VM, 2026-12-01): 1,117,670 entities;
+  1,659 change key; 285 groups would newly merge, 2,894 edge refs
+  rewritten. Top: Micron ← Micron Technology, Inc. (150), Meta Platforms
+  ← …, Inc. (120), KLA ← KLA Corporation (79), NVIDIA ← NVIDIA
+  Corporation (70).
+- **Owner review of all 285**: 21 bare names excluded because the bare
+  string is a common word or a different entity in this corpus — News,
+  Block, Compass, Reliance (=Reliance Industries), Pool, MITSUBISHI (group),
+  SDI (=삼성SDI), Nasdaq (index), M3 (Apple chip), Target (price target),
+  Cactus, CHOI SANG HO (person), Siri, B- (rating), NC, S-1 (SEC form),
+  Interface, Across, Valve, Waters, Pickle — ~140 edges left unmerged.
+- Merges already made under the OLD key (any accidental collision of two
+  mangled names) cannot be split by this change.
+

@@ -71,8 +71,13 @@ def is_junk_entity(e: str) -> bool:
 # normalization idea as wiki.py's _dedup_key for topic names, kept local
 # here (not imported) so kg.py stays a self-contained, trivially-removable
 # trial store per the module docstring.
+# English suffixes only as a whole WORD at the END of the name (2026-12-01).
+# The old pattern stripped them anywhere: "Incyte"→"yte", "Lincoln"→"Loln",
+# "Incheon"→"heon", and "Intel Corporation"→"Intel oration" (so it never
+# joined "Intel"). Korean forms stay position-free, as before.
 _CORP_SUFFIXES = re.compile(
-    r"(주식회사|\(주\)|㈜|Inc\.?|Corp\.?|Co\.,?\s*Ltd\.?|Ltd\.?)",
+    r"(주식회사|\(주\)|㈜)"
+    r"|\s*,?\s*\b(?:Inc|Corp|Corporation|Co\.,?\s*Ltd|Ltd)\b\.?\s*$",
     re.IGNORECASE)
 
 
@@ -156,9 +161,27 @@ def _norm_token(s: str) -> str:
 _ALIAS_CANONICAL = {_norm_token(v): v for v in _ENTITY_ALIASES.values()}
 
 
+# Bare names that must NOT absorb their "<name> Inc./Corporation" form: the
+# bare string is usually a common word or a different entity in this
+# corpus (News=뉴스, Target=목표주가, SDI=삼성SDI, M3=Apple 칩, S-1=SEC 서류,
+# B-=신용등급, Reliance=Reliance Industries, Nasdaq=지수 …). Picked by the
+# owner from the 285-group dry run on 2026-12-01 (21 names, ~140 edges);
+# see docs/incidents/kg-canonicalization-and-aliases.md. Removing a name
+# later does not undo a merge the boot sweep already wrote.
+_NO_SUFFIX_MERGE = {_norm_token(x) for x in (
+    "News", "Block", "Compass", "Reliance", "Pool", "MITSUBISHI", "SDI",
+    "Nasdaq", "M3", "Target", "Cactus", "CHOI SANG HO", "Siri", "B-", "NC",
+    "S-1", "Interface", "Across", "Valve", "Waters", "Pickle",
+)}
+
+
 def _canon_key(name: str) -> str:
-    k = _CORP_SUFFIXES.sub("", name or "")
-    k = _norm_token(k)
+    stripped = _CORP_SUFFIXES.sub("", name or "")
+    k = _norm_token(stripped)
+    # A bare name that is also a common word / a different entity keeps its
+    # suffixed company form SEPARATE (see _NO_SUFFIX_MERGE).
+    if k in _NO_SUFFIX_MERGE and stripped.strip() != (name or "").strip():
+        k = _norm_token(name or "")
     # Fold a known cross-script variant onto the English canonical's key
     # so both spellings resolve to one graph node — at insert time via
     # _resolve_entity, and retroactively via merge_duplicate_entities.
