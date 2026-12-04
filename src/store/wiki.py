@@ -751,7 +751,7 @@ def decompose_merged_topic(topic: str) -> dict:
                 break
     if not actual_key:
         p = _page_path(topic)
-        if p and p.exists():
+        if p and p.exists() and not _slug_shared(topic, idx):
             p.unlink()
             return {"decomposed": topic, "docs": 0,
                     "re_enqueued": 0, "file_deleted": True,
@@ -823,7 +823,7 @@ def decompose_merged_topic(topic: str) -> dict:
 
     p = _page_path(topic)
     deleted_file = False
-    if p and p.exists():
+    if p and p.exists() and not _slug_shared(topic, idx):
         p.unlink()
         deleted_file = True
 
@@ -1136,7 +1136,9 @@ def merge_topics(keep: str, absorb: str) -> dict:
 
     p = _page_path(absorb)
     deleted_file = False
-    if p and p.exists():
+    # absorb is already out of idx; if keep (or any topic) still maps to
+    # the same file, that file is THEIR page now — leave it.
+    if p and p.exists() and not _slug_shared(absorb, idx):
         try:
             p.unlink()
             deleted_file = True
@@ -1228,6 +1230,11 @@ def rename_topic(old_name: str, new_name: str) -> dict:
     in_index = old_name in idx
     if in_index and new_name in idx:
         return {"error": f"토픽 '{new_name}' 이미 존재 — /wiki_dedup merge 사용"}
+    if in_index and any(k != old_name and _slug(k) == _slug(new_name)
+                        for k in idx):
+        # The rename would move this page onto another topic's file.
+        return {"error": f"'{new_name}'은(는) 다른 토픽과 같은 파일명이 됨 — "
+                         "/wiki_dedup merge 사용"}
 
     renamed_file = False
     if in_index:
@@ -1290,7 +1297,7 @@ def delete_topic(topic: str) -> dict:
     deleted_file = False
     if rec:
         p = _page_path(topic)
-        if p and p.exists():
+        if p and p.exists() and not _slug_shared(topic, idx):
             try:
                 p.unlink()
                 deleted_file = True
@@ -1583,6 +1590,14 @@ def rebuild_broken_refs() -> dict:
 # ----------------------------------------------------------------------
 # Page read / list (FREE — for /wiki and wiki-first answering)
 # ----------------------------------------------------------------------
+
+def _slug_shared(topic: str, idx: dict) -> bool:
+    """True when another index key maps to the same page file. _slug()
+    collapses punctuation, so "A B" and "A: B" share "A B.md" — deleting
+    one topic's page must not delete the other's."""
+    want = _slug(topic)
+    return any(k != topic and _slug(k) == want for k in idx)
+
 
 def _page_path(topic: str) -> Path | None:
     d = _wiki_dir()

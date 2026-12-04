@@ -138,6 +138,9 @@ async def _resolve_channel(client: TelegramClient, channel: str):
 
 
 RECONNECT_DELAY_SEC = 5
+# Background re-probe of sources that failed to resolve at connect time.
+_REPROBE_FIRST_SEC = 300
+_REPROBE_MAX_SEC = 6 * 3600
 # How many low-level (re)connect attempts Telethon does before giving up
 # inside one client lifecycle. Big number = effectively never.
 TELETHON_CONN_RETRIES = 1000
@@ -1065,14 +1068,16 @@ async def _client_lifecycle(channels: list[str], plain_channels: set[str],
         # source but keeps the rest running.
         resolved: dict[int, str] = {}  # chat_id → channel name
         source_entities = []
+        unresolved: list[str] = []
         for ch in channels:
             try:
                 src = await _resolve_channel(client, ch)
             except Exception as e:
                 print(
                     f"resolve failed for {ch}: {type(e).__name__}: {e} — "
-                    "skipping this source"
+                    "skipping this source (will re-probe in the background)"
                 )
+                unresolved.append(ch)
                 continue
             source_entities.append(src)
             # Telethon entity `id` is the raw positive integer, but
@@ -1272,12 +1277,41 @@ async def _client_lifecycle(channels: list[str], plain_channels: set[str],
                             resolved.get(event.chat_id, str(event.chat_id)),
                             event.chat_id)
 
-        await client.run_until_disconnected()
+        reprobe = (asyncio.create_task(_reprobe_sources(client, unresolved))
+                   if unresolved else None)
+        try:
+            await client.run_until_disconnected()
+        finally:
+            if reprobe is not None:
+                reprobe.cancel()
     finally:
         try:
             await client.disconnect()
         except Exception:
             pass
+
+
+async def _reprobe_sources(client, unresolved: list[str]) -> None:
+    """A source that failed to resolve at connect time (transient
+    FloodWait, username-resolve hiccup) used to stay dropped until the
+    socket happened to die — days, during which that channel's posts
+    silently vanished. Re-probe with backoff; once one resolves,
+    disconnect so the outer loop reconnects and subscribes to it (with
+    the normal startup backfill). A permanently bad source only costs
+    one get_entity per probe, never a reconnect."""
+    delay = _REPROBE_FIRST_SEC
+    while True:
+        await asyncio.sleep(delay)
+        for ch in unresolved:
+            try:
+                await _resolve_channel(client, ch)
+            except Exception as e:
+                print(f"re-probe {ch} still failing: {type(e).__name__}: {e}")
+                continue
+            print(f"re-probe {ch} resolved — reconnecting to subscribe it")
+            await client.disconnect()
+            return
+        delay = min(delay * 2, _REPROBE_MAX_SEC)
 
 
 async def run(channels: list[str], plain_channels: set[str]) -> None:

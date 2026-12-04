@@ -124,7 +124,7 @@ Preflight covers Python mechanics only — trace shell/cron/Telegram by hand:
 3. stdlib·기존 의존성으로 되나? (새 패키지 추가는 최후)
 4. 한 줄/최소 diff로 되나?
 5. 그제서야 최소 구현
-- 부분 수정(Edit) > 통짜 파일 재생성. bot.py(~15.7k줄, 2026-10-18) 통독
+- 부분 수정(Edit) > 통짜 파일 재생성. bot.py(~16.0k줄, 2026-12-04) 통독
   금지 — Grep/Explore(quick)로 필요한 함수만. 이 숫자는 이제
   `preflight.sh` 섹션 9가 실제 줄 수와 대조한다(문서만 낡는 걸 막으려고).
 - 설명은 결론 먼저, 필요한 만큼만; 안 갈 선택지 나열 금지.
@@ -772,7 +772,9 @@ other project modules into it beyond `config` and lazy `kg_ignore`.
 - **The ONE exception: `_ENTITY_ALIASES`** — a hand-curated 1:1
   transliteration dict (canonical form = the **English** spelling, e.g.
   엔비디아→NVIDIA), listing only pairs observed with both spellings live;
-  `_ALIAS_CANONICAL` pins the display form. **Dropping an alias later does
+  `_ALIAS_CANONICAL` pins the display form — the boot sweep applies it
+  even to a lone variant (only "엔비디아" edges, no "NVIDIA" yet; that
+  case used to be skipped until 2026-12-04). **Dropping an alias later does
   NOT undo a merge** (the boot sweep rewrites edge rows). Adding one is
   irreversible, so **confirm the affected edge counts with the user
   first, exactly like `_ENT_STOP` below** — a wrong alias silently

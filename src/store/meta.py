@@ -284,6 +284,10 @@ def _fts_insert_rows(c, rows: list[tuple[str, str | None, str]]) -> None:
     lastrowid 가 필요해서다 (FTS5 가상 테이블도 lastrowid 를 채운다 —
     sqlite 3.45.1 에서 확인). INSERT 자체가 비용의 대부분이라 루프
     오버헤드는 무시할 수준이다."""
+    # Last occurrence wins per cid: the map keeps one rid per cid, so a
+    # duplicate cid in one batch left an earlier FTS row the map could
+    # never point at — undeletable forever.
+    rows = list({r[0]: r for r in rows}.values())
     mapping = []
     for cid, doc_id, text in rows:
         cur = c.execute(

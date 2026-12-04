@@ -34,6 +34,9 @@ from telethon.errors import FloodWaitError
 from .. import config
 from ..store import meta
 
+# Forward attempts per message when Telegram answers with FloodWait.
+_MAX_ATTEMPTS = 3
+
 
 def _bot_username() -> str:
     name = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
@@ -122,19 +125,30 @@ async def run(channel: str, throttle: float, limit: int | None,
         if not (msg.text or msg.media):
             skipped += 1
             continue
-        try:
-            await msg.forward_to(bot)
-            forwarded += 1
-            if forwarded % 10 == 0:
-                print(f"  forwarded {forwarded}  skipped {skipped}  errors {errors}")
-            await asyncio.sleep(throttle)
-        except FloodWaitError as e:
-            print(f"  flood wait {e.seconds}s — sleeping")
-            await asyncio.sleep(e.seconds + 1)
-        except Exception as e:
+        # A FloodWait used to sleep and then move on, so that message was
+        # neither forwarded nor counted as an error — a silent hole in the
+        # backfill. Retry the same message after the mandated wait.
+        for attempt in range(_MAX_ATTEMPTS):
+            try:
+                await msg.forward_to(bot)
+                forwarded += 1
+                if forwarded % 10 == 0:
+                    print(f"  forwarded {forwarded}  skipped {skipped}  errors {errors}")
+                await asyncio.sleep(throttle)
+                break
+            except FloodWaitError as e:
+                print(f"  flood wait {e.seconds}s — sleeping, then retrying "
+                      f"msg {msg.id} ({attempt + 1}/{_MAX_ATTEMPTS})")
+                await asyncio.sleep(e.seconds + 1)
+            except Exception as e:
+                errors += 1
+                print(f"  err msg {msg.id}: {type(e).__name__}: {e}")
+                await asyncio.sleep(throttle * 2)
+                break
+        else:
             errors += 1
-            print(f"  err msg {msg.id}: {type(e).__name__}: {e}")
-            await asyncio.sleep(throttle * 2)
+            print(f"  err msg {msg.id}: still flood-limited after "
+                  f"{_MAX_ATTEMPTS} attempts — rerun with --since-id {msg.id - 1}")
 
     print()
     print(f"done. forwarded={forwarded}  skipped={skipped}  errors={errors}")

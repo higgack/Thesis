@@ -494,11 +494,23 @@ def _atomic_write_json(path, data) -> None:
             os.fsync(f.fileno())
         except OSError:
             pass
+    # Keep the previous file as .bak WITHOUT moving it away: a move left a
+    # window (between the two renames) where `path` did not exist, and a
+    # reader or a kill in that gap saw no file at all. A hard link is
+    # instant and atomic; copy2 is the fallback where links are refused.
     if path.exists():
         try:
-            os.replace(path, bak)
+            try:
+                bak.unlink()
+            except FileNotFoundError:
+                pass
+            os.link(path, bak)
         except OSError:
-            pass
+            try:
+                import shutil
+                shutil.copy2(path, bak)
+            except OSError:
+                pass
     os.replace(tmp, path)
 
 
@@ -4164,20 +4176,31 @@ async def _handle_translate(ctx, chat_id: int, doc_id: str, q) -> None:
     except Exception:
         log.exception("translate status_msg send failed")
         status_id = None
+
+    async def _fail(text: str) -> None:
+        # Every failure path turns the "번역 중..." bubble itself into the
+        # error, so it never sits there spinning beside a separate error.
+        if status_id:
+            try:
+                await ctx.bot.edit_message_text(
+                    text, chat_id=chat_id, message_id=status_id)
+                return
+            except Exception:
+                pass
+        try:
+            await ctx.bot.send_message(chat_id, text)
+        except Exception:
+            log.exception("translate: failure notice send failed")
     try:
         chunks = await asyncio.to_thread(vector.get_doc_chunks, doc_id)
     except Exception:
         log.exception("translate get_doc_chunks failed doc=%s", doc_id)
-        await ctx.bot.send_message(
-            chat_id, "⚠️ 번역 실패: 청크 로드 에러"
-        )
+        await _fail("⚠️ 번역 실패: 청크 로드 에러")
         return
     chunk_chunks = [c for c in chunks if c.get("kind") == "chunk"]
     log.info("translate chunks doc=%s n=%d", doc_id, len(chunk_chunks))
     if not chunk_chunks:
-        await ctx.bot.send_message(
-            chat_id, "⚠️ 번역할 본문이 없음 (청크 0개)"
-        )
+        await _fail("⚠️ 번역할 본문이 없음 (청크 0개)")
         return
 
     SINGLE_CHAR_CAP = 30000
@@ -4253,14 +4276,12 @@ async def _handle_translate(ctx, chat_id: int, doc_id: str, q) -> None:
             translated = "\n\n".join(p for p in parts if p).strip()
     except Exception as e:
         log.exception("translate gemini call failed doc=%s", doc_id)
-        await ctx.bot.send_message(
-            chat_id, f"⚠️ 번역 실패: {_explain_error(e)}"
-        )
+        await _fail(f"⚠️ 번역 실패: {_explain_error(e)}")
         return
     log.info("translate resp doc=%s resp_len=%d",
              doc_id, len(translated))
     if not translated:
-        await ctx.bot.send_message(chat_id, "⚠️ 번역 결과 비어있음")
+        await _fail("⚠️ 번역 결과 비어있음")
         return
     header = "🌐 <b>한국어 번역</b>"
     if batches_n > 1:
@@ -4737,7 +4758,9 @@ async def on_callback_query(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     # alerts — Telegram rejects a second answer on an already-answered
     # query — so the user got NO feedback on a stale/end button. Skip
     # the blanket answer for findnext and let its branch own it.
-    if not (q.data or "").startswith("findnext:"):
+    # xlate: likewise answers itself with "번역 중... (10~30초)" — the
+    # blanket answer here made that toast never show.
+    if not (q.data or "").startswith(("findnext:", "xlate:")):
         await q.answer()  # dismiss the loading spinner
     chat_id = q.message.chat.id if q.message else config.TELEGRAM_OWNER_ID
     if q.data == "failed_retry":
@@ -5950,8 +5973,12 @@ async def cmd_pending_approve_all(update: Update, ctx: ContextTypes.DEFAULT_TYPE
     if not _is_owner(update):
         return
     async with _SustainedTyping(update, ctx):
-        ocr_items = await asyncio.to_thread(pending_store.list_ocr)
-        pro_items = await asyncio.to_thread(pending_store.list_pro)
+        # Same unlimited read as _confirm, so the preview's count and
+        # cost match what confirm will actually queue.
+        ocr_items = await asyncio.to_thread(
+            pending_store.list_ocr, None, 1_000_000)
+        pro_items = await asyncio.to_thread(
+            pending_store.list_pro, None, 1_000_000)
         if not ocr_items and not pro_items:
             await update.message.reply_text("📭 일괄 승인 대상 없음 — /pending 비어있음.")
             return
@@ -5979,8 +6006,12 @@ async def cmd_pending_approve_all_confirm(update: Update, ctx: ContextTypes.DEFA
     if not _is_owner(update):
         return
     async with _SustainedTyping(update, ctx):
-        ocr_items = await asyncio.to_thread(pending_store.list_ocr)
-        pro_items = await asyncio.to_thread(pending_store.list_pro)
+        # No LIMIT 50 here: delete_all_* used to wipe rows past the 50th
+        # without ever queueing them. Now only the rows read are deleted.
+        ocr_items = await asyncio.to_thread(
+            pending_store.list_ocr, None, 1_000_000)
+        pro_items = await asyncio.to_thread(
+            pending_store.list_pro, None, 1_000_000)
         if not ocr_items and not pro_items:
             await update.message.reply_text("📭 일괄 승인 대상 없음.")
             return
@@ -6008,8 +6039,12 @@ async def cmd_pending_approve_all_confirm(update: Update, ctx: ContextTypes.DEFA
                 "question": it["question"],
             })
             pro_pushed += 1
-        pending_store.delete_all_ocr()
-        pending_store.delete_all_pro()
+        await asyncio.to_thread(
+            pending_store.delete_ids, "pending_ocr",
+            [it["id"] for it in ocr_items])
+        await asyncio.to_thread(
+            pending_store.delete_ids, "pending_pro",
+            [it["id"] for it in pro_items])
         _persist_retry_queue()
         eta_ocr_min = (ocr_pushed * 2)
         eta_pro_min = (pro_pushed * 2)  # 90s tick ≈ 1.5min, round up
@@ -15708,20 +15743,26 @@ def main():
                 if cur < _NOTES_CAT_VERSION:
                     # Classifier improved → re-classify all EXCEPT manual
                     # overrides (category_locked) so user picks survive.
-                    targets = _nstore.notes_for_reclass()
+                    targets = await asyncio.to_thread(
+                        _nstore.notes_for_reclass)
                     mode = "reclassify-all"
                 else:
-                    targets = _nstore.notes_missing_category()  # fill gaps only
+                    targets = await asyncio.to_thread(
+                        _nstore.notes_missing_category)  # fill gaps only
                     mode = "fill-missing"
                 for m in targets:
                     md = ""
                     try:
-                        md = _P(m["md_path"]).read_text(encoding="utf-8")
+                        # Off the loop: sqlite + file reads here ran on the
+                        # event loop for every note in a reclassify pass.
+                        md = await asyncio.to_thread(
+                            _P(m["md_path"]).read_text, encoding="utf-8")
                     except Exception:
                         pass
                     cat = await _nsynth.classify_category(
                         m.get("title") or "", md)
-                    _nstore.set_category(m["id"], cat)
+                    await asyncio.to_thread(
+                        _nstore.set_category, m["id"], cat)
                 if targets:
                     log.info("notes category backfill (%s): %d note(s)",
                              mode, len(targets))

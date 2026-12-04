@@ -358,3 +358,27 @@ def delete_all_pro() -> int:
     except Exception:
         log.exception("pending.delete_all_pro failed")
         return 0
+
+
+def delete_ids(table: str, ids: list[int]) -> int:
+    """Delete exactly these rows (pending_ocr / pending_pro). Approve-all
+    uses this instead of delete_all_*: a row added after the list was
+    read — or one past the list LIMIT — must survive, not vanish unqueued."""
+    if table not in ("pending_ocr", "pending_pro"):
+        raise ValueError(table)
+    ids = [int(i) for i in ids]
+    if not ids:
+        return 0
+    try:
+        with _conn() as c:
+            n = 0
+            for i in range(0, len(ids), 500):
+                part = ids[i:i + 500]
+                cur = c.execute(
+                    f"DELETE FROM {table} WHERE id IN "
+                    f"({','.join('?' * len(part))})", part)
+                n += cur.rowcount
+            return n
+    except Exception:
+        log.exception("pending.delete_ids failed table=%s", table)
+        return 0

@@ -425,8 +425,17 @@ def merge_duplicate_entities() -> int:
     # the write lock long enough to push a concurrent add_edges() past
     # its 30s busy_timeout) because each chunk is still a short, bounded
     # transaction.
-    singles = [(k, v[0]) for k, v in groups.items() if len(v) == 1]
-    multis = {k: v for k, v in groups.items() if len(v) > 1}
+    #
+    # A lone variant whose key has a pinned alias canonical (only "엔비디아"
+    # edges, no "NVIDIA" yet) goes through the rewrite loop, not the
+    # singles batch — otherwise the owner-approved alias never reached
+    # those edges until some later "NVIDIA" edge happened to arrive.
+    def _needs_rewrite(k: str, v: list[str]) -> bool:
+        pinned = _ALIAS_CANONICAL.get(k)
+        return len(v) > 1 or (pinned is not None and v[0] != pinned)
+    singles = [(k, v[0]) for k, v in groups.items()
+               if not _needs_rewrite(k, v)]
+    multis = {k: v for k, v in groups.items() if _needs_rewrite(k, v)}
     _CHUNK = 5000
     for i in range(0, len(singles), _CHUNK):
         with _conn() as c:

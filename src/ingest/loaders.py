@@ -1780,7 +1780,7 @@ def load_pptx(path: Path) -> tuple[str, str, str | None]:
     title_guess = path.stem
     for i, slide in enumerate(prs.slides, 1):
         slide_lines: list[str] = []
-        for shape in slide.shapes:
+        for shape in _iter_pptx_shapes(slide.shapes):
             try:
                 text = getattr(shape, "text", "") or ""
                 if text.strip():
@@ -1818,6 +1818,23 @@ def load_pptx(path: Path) -> tuple[str, str, str | None]:
     return title_guess[:200], body, None
 
 
+def _iter_pptx_shapes(shapes, _depth: int = 0):
+    """Yield shapes, descending into group shapes. A GroupShape has no
+    .text of its own, so diagram slides built from groups used to lose
+    all their text. Depth-capped against malformed nesting."""
+    for shape in shapes:
+        inner = None
+        if _depth < 20:
+            try:
+                inner = shape.shapes  # only GroupShape has .shapes
+            except Exception:
+                inner = None
+        if inner is not None:
+            yield from _iter_pptx_shapes(inner, _depth + 1)
+        else:
+            yield shape
+
+
 async def load_pptx_async(path: Path) -> tuple[str, str, str | None]:
     return await asyncio.to_thread(load_pptx, path)
 
@@ -1852,6 +1869,18 @@ def load_xlsx(path: Path) -> tuple[str, str, str | None]:
     Caps rows per sheet at 1500 to keep huge ledgers under control."""
     from openpyxl import load_workbook
     wb = load_workbook(filename=str(path), read_only=True, data_only=True)
+    try:
+        parts = _xlsx_sheet_parts(wb)
+    finally:
+        # read_only mode keeps the file handle open until close(); an
+        # exception mid-sheet used to skip close() and leak it.
+        wb.close()
+    body = "\n\n".join(parts).strip()
+    title_guess = path.stem
+    return title_guess[:200], body, None
+
+
+def _xlsx_sheet_parts(wb) -> list[str]:
     parts: list[str] = []
     MAX_ROWS_PER_SHEET = 1500
     for sheet_name in wb.sheetnames:
@@ -1869,10 +1898,7 @@ def load_xlsx(path: Path) -> tuple[str, str, str | None]:
                 sheet_lines.append(" | ".join(cells))
         if sheet_lines:
             parts.append(f"## Sheet: {sheet_name}\n" + "\n".join(sheet_lines))
-    wb.close()
-    body = "\n\n".join(parts).strip()
-    title_guess = path.stem
-    return title_guess[:200], body, None
+    return parts
 
 
 async def load_xlsx_async(path: Path) -> tuple[str, str, str | None]:
