@@ -79,11 +79,24 @@ async def _embed_gemini_batch(texts: list[str], task_type: str) -> list[list[flo
                 timeout=60,
             )
             purpose = "query" if task_type == "RETRIEVAL_QUERY" else "ingest"
-            usd_in = cost.record_resp(config.EMBED_MODEL, resp, purpose=purpose)
-            if usd_in == 0.0:
-                approx_tokens = sum(len(t) for t in texts) // 4
-                cost.record(config.EMBED_MODEL, approx_tokens, 0,
-                            purpose=purpose)
+            # Vertex embed responses carry no usage_metadata, so the old
+            # record_resp() call wrote an unpriced row every time and the
+            # cost came from a chars/4 guess — half the real count for
+            # Korean (Nov 2026: 42.1M recorded vs 87.7M billed). The real
+            # per-input count is in embeddings[i].statistics.token_count.
+            toks = 0
+            for e in (resp.embeddings or []):
+                st = getattr(e, "statistics", None)
+                tc = getattr(st, "token_count", None) if st else None
+                if tc:
+                    toks += int(tc)
+            if not toks:
+                um = getattr(resp, "usage_metadata", None)
+                toks = int(getattr(um, "prompt_token_count", 0) or 0)
+            if not toks:
+                toks = sum(len(t) for t in texts) // 4
+            with cost.stage("embed"):
+                cost.record(config.EMBED_MODEL, toks, 0, purpose=purpose)
             dim = _out_dim()
             if dim is None:
                 return [e.values for e in resp.embeddings]

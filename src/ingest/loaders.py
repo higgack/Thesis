@@ -1571,7 +1571,8 @@ def _ocr_image(img_bytes: bytes, mime_type: str = "image/jpeg") -> str:
                 max_output_tokens=2048,
             ),
         )
-        _cost.record_resp(config.SUMMARY_MODEL, resp, purpose="ingest")
+        with _cost.stage("ocr_image"):
+            _cost.record_resp(config.SUMMARY_MODEL, resp, purpose="ingest")
         return (resp.text or "").strip()
     except Exception:
         return ""
@@ -1724,7 +1725,8 @@ def _transcribe_video(video_bytes: bytes, mime_type: str = "video/mp4") -> str:
                 max_output_tokens=8192,
             ),
         )
-        _cost.record_resp(config.ANSWER_MODEL, resp, purpose="ingest")
+        with _cost.stage("video"):
+            _cost.record_resp(config.ANSWER_MODEL, resp, purpose="ingest")
         return (resp.text or "").strip()
     except Exception:
         return ""

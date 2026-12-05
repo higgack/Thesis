@@ -7,6 +7,7 @@ import re
 
 from ..llm.gemini import complete
 from .. import config
+from ..store import cost as _cost
 from .chunker import token_len, split
 
 log = logging.getLogger(__name__)
@@ -182,14 +183,15 @@ async def _summarize_one(title: str, text: str,
     """max_tokens defaults to the FINAL summary cap. Partial passes
     pass the smaller SUMMARY_PARTIAL_MAX_TOKENS — see the note on that
     setting in config.py for why the two must not share one value."""
-    return await complete(
-        model=config.SUMMARY_MODEL,
-        system=_SYSTEM,
-        user=f"제목: {title}\n\n본문:\n{text}",
-        max_tokens=max_tokens or config.SUMMARY_MAX_TOKENS,
-        temperature=0.1,
-        purpose="ingest",
-    )
+    with _cost.stage("summary"):
+        return await complete(
+            model=config.SUMMARY_MODEL,
+            system=_SYSTEM,
+            user=f"제목: {title}\n\n본문:\n{text}",
+            max_tokens=max_tokens or config.SUMMARY_MAX_TOKENS,
+            temperature=0.1,
+            purpose="ingest",
+        )
 
 
 # Bound partial-summary parallelism GLOBALLY so a long doc (12+ 8k
@@ -224,16 +226,17 @@ async def _combined_call(title: str, body: str, doc_type: str) -> tuple[str, dic
     """One Lite call returning {summary, company, tags, report_date}.
     Falls back to summary-only on JSON parse failure."""
     try:
-        resp = await complete(
-            model=config.SUMMARY_MODEL,
-            system=_COMBINED_SYSTEM,
-            user=_COMBINED_USER_TMPL.format(
-                title=title, doc_type=doc_type, body=body,
-            ),
-            max_tokens=config.SUMMARY_MAX_TOKENS + 300,
-            temperature=0.1,
-            purpose="ingest",
-        )
+        with _cost.stage("summary_meta"):
+            resp = await complete(
+                model=config.SUMMARY_MODEL,
+                system=_COMBINED_SYSTEM,
+                user=_COMBINED_USER_TMPL.format(
+                    title=title, doc_type=doc_type, body=body,
+                ),
+                max_tokens=config.SUMMARY_MAX_TOKENS + 300,
+                temperature=0.1,
+                purpose="ingest",
+            )
         match = re.search(r"\{.*\}", resp, re.DOTALL)
         if match:
             data = json.loads(match.group(0))
@@ -271,14 +274,15 @@ async def _extract_metadata_only(title: str, body: str, doc_type: str) -> dict:
         f"Title: {title}\nType: {doc_type}\nBody:\n{sample}"
     )
     try:
-        resp = await complete(
-            model=config.SUMMARY_MODEL,
-            system="Output JSON only.",
-            user=user_msg,
-            max_tokens=300,
-            temperature=0.0,
-            purpose="ingest",
-        )
+        with _cost.stage("meta"):
+            resp = await complete(
+                model=config.SUMMARY_MODEL,
+                system="Output JSON only.",
+                user=user_msg,
+                max_tokens=300,
+                temperature=0.0,
+                purpose="ingest",
+            )
         match = re.search(r"\{.*\}", resp, re.DOTALL)
         if match:
             data = json.loads(match.group(0))

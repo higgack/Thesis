@@ -174,7 +174,8 @@ def _gemini_ocr_sync(img_bytes: bytes) -> str:
                     max_output_tokens=2048,
                 ),
             )
-        _cost.record_resp(config.SUMMARY_MODEL, resp, purpose="ingest")
+        with _cost.stage("ocr_page"):
+            _cost.record_resp(config.SUMMARY_MODEL, resp, purpose="ingest")
         return (resp.text or "").strip()
     except Exception as e:
         log.warning("ocr_client: gemini call failed: %s", e)

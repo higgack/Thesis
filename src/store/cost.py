@@ -22,17 +22,21 @@ from .. import config
 
 log = logging.getLogger(__name__)
 
-USD_TO_KRW = 1400  # rough; ok for back-of-envelope reporting
+# Rate the Google bill actually applied: Nov 2026 Flash output SKU,
+# ₩67,283 for 20,035,834 tokens at $2.50/1M → ₩1,343/$. Was 1400, which
+# over-stated every row ~4% (2026-12-05).
+USD_TO_KRW = 1343
 
-# Gemini 2.5 bills cached input tokens at 0.25× the normal input rate
-# (75% discount), for both implicit (automatic, default-on) and
-# explicit caching. usage_metadata.prompt_token_count INCLUDES the
+# Gemini 2.5 on Vertex bills cached input tokens at 0.10× the normal
+# input rate (Flash $0.03 vs $0.30, Flash-Lite $0.01 vs $0.10, Pro $0.125
+# vs $1.25 — Vertex pricing page, read 2026-12-05; this was 0.25), for
+# both implicit (automatic, default-on) and explicit caching. usage_metadata.prompt_token_count INCLUDES the
 # cached tokens, so we split them out and price the cached portion
 # cheaper. Without this, /usage over-reports spend on every query —
 # the agent loop re-sends a stable system + tool-schema prefix that
 # Gemini caches automatically across the loop's steps and same-day
 # queries.
-CACHED_INPUT_RATE = 0.25
+CACHED_INPUT_RATE = 0.10
 
 # All UI-facing aggregates are bucketed by Korean local time so the
 # user's "today" matches their wall clock. Storage stays in UTC ISO
@@ -96,6 +100,9 @@ def _init_once(c: sqlite3.Connection) -> None:
         # as `unknown` instead of dropping them.)
         c.execute("ALTER TABLE calls ADD COLUMN priced INTEGER NOT NULL "
                   "DEFAULT 1")
+    if "detail" not in cols:
+        c.execute("ALTER TABLE calls ADD COLUMN detail TEXT NOT NULL "
+                  "DEFAULT ''")
     _inited = True
 
 
@@ -146,6 +153,25 @@ def run_cost_so_far() -> float | None:
     """현재 track_run() 블록의 누적 비용. 블록 밖이면 None."""
     acc = _RUN_COST.get()
     return acc[0] if acc is not None else None
+
+
+# 같은 purpose 안의 세부 단계 (2026-12-05). 'ingest' 한 태그에 OCR·요약·
+# 메타데이터·영상 전사가 모두 섞여서, Flash-Lite 인제스트 ₩2.3만/월이 어느
+# 단계에서 나오는지 나눌 수 없었다. purpose 를 쪼개면 그 태그로 합산하는
+# /cost·대시보드·예산이 전부 바뀌므로, 대신 별도 열(detail)에 적는다.
+# to_thread 워커로도 컨텍스트가 복사되므로 호출 지점을 stage() 로 감싸면 된다.
+_DETAIL: "contextvars.ContextVar[str]" = contextvars.ContextVar(
+    "cost_detail", default="")
+
+
+@contextmanager
+def stage(name: str):
+    """이 블록 안의 record() 행에 detail=name 을 남긴다."""
+    tok = _DETAIL.set(name or "")
+    try:
+        yield
+    finally:
+        _DETAIL.reset(tok)
 
 
 # 가격표에 없는 모델을 이미 경고한 적이 있는지 (모델당 1회만 운다).
@@ -210,12 +236,12 @@ def record(model: str, in_tokens: int = 0, out_tokens: int = 0,
         with _conn() as c:
             c.execute(
                 "INSERT INTO calls(ts, model, in_tokens, out_tokens, cost_krw,"
-                " purpose, cached_tokens, priced) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " purpose, cached_tokens, priced, detail) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (datetime.utcnow().isoformat(timespec="seconds"),
                  _normalize(model), int(in_tokens), int(out_tokens), cost,
                  purpose or "unknown", int(cached_tokens),
-                 1 if priced else 0),
+                 1 if priced else 0, _DETAIL.get()),
             )
         return cost
     except Exception:

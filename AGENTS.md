@@ -1007,7 +1007,13 @@ Account `01A847-50A403-149C08` ("결제계정-2"), $300 / 90 days. Projects
     `embed_content` has no usage_metadata, so `embed.py` falls back to
     chars/4, which undercounts Korean. The real count is in
     `embeddings[i].statistics.token_count`. Not yet checked: whether the
-    stock bots also embed.
+    stock bots also embed. **Fixed 2026-12-05:** `embed.py` now records
+    that count (one priced row per call). `cost.py` now uses FX 1,343 and
+    a cached-input rate of 0.10, which is Vertex's 2.5 rate (it was 0.25).
+  - `calls.detail` (2026-12-05) splits a purpose into stages via
+    `cost.stage()`: ingest → `ocr_page`, `ocr_image`, `video`, `summary`,
+    `summary_meta`, `meta`, `embed`. Purposes are unchanged, so /cost and
+    the budgets are unaffected. Rows before that date have `detail=''`.
   - Flash: 28.4M in / 8.4M out vs 123.9M / 20.0M. This is the gap. It
     includes 70M "Text Input (Long)" tokens, i.e. >200K-token prompts, and
     no path here sends those.
