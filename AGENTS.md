@@ -1037,8 +1037,11 @@ gcloud 명령의 zone은 이제 `us-central1-b`.
 **서울 잔재 정리 완료(2026-07-04):** 옛 VM `telegram-bot`·IP
 `34.50.23.221`·서울발 스냅샷 7개·`weekly-regional`·`default-schedule-1`
 정책 전부 삭제. 서울 리전 과금 0. 새 VM 백업 = `weekly-usc` 정책(주간)
-+ 수동 베이스라인 `telegram-bot-usc-manual-20260704` (weekly-usc 첫
-회차 확인 후 삭제 가능) + 매일 GCS 백업(backup.py).
++ 매일 GCS 백업(backup.py). 수동 베이스라인 `…-manual-20260704`는
+2026-12-05 이전에 이미 없어졌다. 같은 날 주간 스냅샷이 3개(11-15·22·29,
+각 47~55GB) 남아 있었다. 정책은 `maxRetentionDays: 10`인데 지난 것이
+자동 삭제되지 않아, owner가 오래된 2개를 손으로 지웠다. 다시 쌓이는지는
+목록으로 확인할 것.
 
 `telegram-bot-usc` = **e2-highmem-2** (2 vCPU / 16 GB; 2026-07-05에
 e2-standard-2/8GB에서 승급 — chroma HNSW가 임베딩을 전부 RAM에 들고
@@ -1089,6 +1092,10 @@ run listing every purpose): ₩16,604 = ingest ₩7,001 (₩1/doc) · wiki
 and/or notes → flash-lite (`WIKI_MERGE_MODEL` via `.env`, est. −₩1.4만 /
 −₩1.2만 a month); owner declined both. Don't re-propose unless the
 monthly total or that split moves materially.
+**Re-raised 2026-12-05, after the trial credit ran out.** Wiki →
+flash-lite was not taken. Instead the wiki rewrite-frequency fix went in
+(see Wiki system). Notes → flash-lite (Nov ₩21,638, est. −₩1.6만/mo) was
+declined again, as were a VM 1-year CUD and pruning ingest channels.
 
 ## Backlog (not active until the user asks)
 
