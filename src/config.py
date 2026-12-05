@@ -160,6 +160,10 @@ WIKI_MAX_PAGE_CHARS = int(os.getenv("WIKI_MAX_PAGE_CHARS", "30000"))
 WIKI_DOC_SUMMARY_CHARS = int(os.getenv("WIKI_DOC_SUMMARY_CHARS", "2500"))
 WIKI_MERGE_MAX_TOKENS = int(os.getenv("WIKI_MERGE_MAX_TOKENS", "12000"))
 WIKI_CONSOLIDATION_CHARS = int(os.getenv("WIKI_CONSOLIDATION_CHARS", "30000"))
+# Hysteresis: a page already rewritten once is consolidated again only
+# after this many chars of new material (2026-12-05 — rewrites came back
+# ~30K, so hot topics re-consolidated on nearly every batch).
+WIKI_CONSOLIDATION_MIN_NEW_CHARS = int(os.getenv("WIKI_CONSOLIDATION_MIN_NEW_CHARS", "10000"))
 WIKI_BATCH_THROTTLE_SEC = float(os.getenv("WIKI_BATCH_THROTTLE_SEC", "0.5"))
 WIKI_PARALLEL = int(os.getenv("WIKI_PARALLEL", "3"))
 # Daily spend circuit breaker (KST). When today's wiki cost reaches this

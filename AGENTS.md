@@ -709,9 +709,21 @@ dedup. Never describe it as "moved to pending".
 - **Merge = append-only + periodic consolidation** (`_merge_topic` by
   page size): new/empty → LLM; <30K chars → append dated section (₩0);
   ≥30K → LLM rewrite. `CONSOLIDATION_CHARS=30000`, `MAX_PAGE_CHARS=30000`,
-  `MERGE_MAX_TOKENS=12000`. Consolidation ~₩55, fires every 1–2 wk/topic.
+  `MERGE_MAX_TOKENS=12000` (code default; the live VM `.env` sets 32000).
+  Consolidation ~₩55, intended every 1–2 wk/topic.
   Don't revert to full-rewrite-every-merge (lossy — 236-source "AI" page
   lost early info).
+  - **Hysteresis (2026-12-05):** a rewrite comes back about 30K chars,
+    so hot pages re-crossed the trigger on the next append. Nov 2026 had
+    253 rewrites across 23 topics (구글 16×), which was 93% of wiki spend.
+    Now a page is re-consolidated only after `CONSOLIDATION_MIN_NEW_CHARS`
+    (10000) of new material since the last attempt. The length is kept in
+    the index as `consolidated_len`. A guard-refused attempt also sets it,
+    so it isn't retried and re-paid on every batch.
+  - **Input cut floor:** the merge input is cut at no less than 2 ×
+    `CONSOLIDATION_CHARS`. When the cut equalled the trigger, every rewrite
+    dropped whatever lay past 30K chars, i.e. the newest appended sections.
+    Don't lower the floor back to the trigger.
 - **Topic split gate**: `_split_multi_topic` splits single spaces only
   when ALL fragments are known topics (index/alias); explicit delimiters
   `,;/·` always split.

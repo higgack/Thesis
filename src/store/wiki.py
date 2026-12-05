@@ -1725,7 +1725,16 @@ _FENCE_RE = re.compile(r"^\s*```(?:markdown)?\s*\n(.*)\n```\s*$", re.DOTALL)
 
 
 def _build_merge_user(topic: str, existing: str, docs: list[dict]) -> str:
-    max_page_chars = int(_flag("WIKI_MAX_PAGE_CHARS", 20000))
+    # Never cut below 2× the consolidation trigger. Consolidation only
+    # fires once a page is AT OR ABOVE the trigger, and the tail of the
+    # page is where the newest appended sections sit — with the cut equal
+    # to the trigger (both 30000 until 2026-12-05) every rewrite silently
+    # dropped whatever lay past 30K chars (live hot pages were 30.1-31.2K,
+    # and one append batch can add ~15K). The floor holds even if `.env`
+    # pins WIKI_MAX_PAGE_CHARS lower.
+    max_page_chars = max(
+        int(_flag("WIKI_MAX_PAGE_CHARS", 20000)),
+        2 * int(_flag("WIKI_CONSOLIDATION_CHARS", 30000)))
     existing_block = (existing or "").strip()
     if len(existing_block) > max_page_chars:
         existing_block = existing_block[:max_page_chars] + "\n…(이하 생략)"
@@ -1952,16 +1961,42 @@ async def _consolidate_topic(topic: str, existing: str, docs: list[dict]) -> dic
     }
 
 
-async def _merge_topic(topic: str, docs: list[dict]) -> dict:
+async def _merge_topic(topic: str, docs: list[dict],
+                       base_len: int = 0) -> dict:
     """Route to append (free) or LLM consolidation based on page size.
-    New/empty pages always get an LLM merge for a clean initial structure."""
+    New/empty pages always get an LLM merge for a clean initial structure.
+
+    `base_len` is the page length recorded at the last consolidation
+    attempt (index `consolidated_len`). A rewrite comes back about as long
+    as the trigger, so without this a hot page crossed the trigger again
+    on the very next append and was rewritten on almost every batch:
+    구글 16× in Nov 2026, 253 rewrites (₩15.7k, 93% of wiki spend) across
+    only 23 topics. Requiring WIKI_CONSOLIDATION_MIN_NEW_CHARS of new
+    material since that attempt gives the hysteresis the design assumed
+    ("every 1-2 wk/topic"), and also stops a guard-refused rewrite from
+    being retried — and paid for — on every following batch."""
     existing = read_page(topic) or ""
     threshold = int(_flag("WIKI_CONSOLIDATION_CHARS", 30000))
+    min_new = int(_flag("WIKI_CONSOLIDATION_MIN_NEW_CHARS", 10000))
     if not existing.strip():
-        return await _consolidate_topic(topic, existing, docs)
-    if len(existing) >= threshold:
-        return await _consolidate_topic(topic, existing, docs)
-    return _append_docs(topic, existing, docs)
+        res = await _consolidate_topic(topic, existing, docs)
+    elif len(existing) >= max(threshold, int(base_len or 0) + min_new):
+        res = await _consolidate_topic(topic, existing, docs)
+    else:
+        return _append_docs(topic, existing, docs)
+    if res.get("ok"):
+        if res.get("mode") == "consolidate":
+            p = _page_path(topic)
+            try:
+                res["consolidated_len"] = len(
+                    p.read_text(encoding="utf-8")) if p else len(existing)
+            except Exception:
+                res["consolidated_len"] = len(existing)
+        else:
+            # Guard-refused rewrite fell back to append: measure the next
+            # attempt from the page as it stood before this append.
+            res["consolidated_len"] = len(existing)
+    return res
 
 
 # One batch at a time. The hourly job, a post-deploy drain resume and
@@ -2128,7 +2163,9 @@ async def _run_batch_unlocked() -> dict:
 
         chunk = task_list[chunk_start:chunk_start + parallel]
         merge_results = await asyncio.gather(
-            *[_merge_topic(t, d) for t, d in chunk],
+            *[_merge_topic(
+                t, d, (idx.get(t) or {}).get("consolidated_len", 0))
+              for t, d in chunk],
             return_exceptions=True,
         )
 
@@ -2155,6 +2192,8 @@ async def _run_batch_unlocked() -> dict:
                     "updated": now,
                     "claims": rec.get("claims", 0) + res.get("docs", 0),
                 })
+                if "consolidated_len" in res:
+                    rec["consolidated_len"] = int(res["consolidated_len"])
                 # Stamp `created` ONLY for a genuinely first-seen topic
                 # (the `not existed` guard). A new topic gets created==
                 # updated==now today; it KEEPS that stamp (New badge for
