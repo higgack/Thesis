@@ -978,10 +978,33 @@ Account `01A847-50A403-149C08` ("결제계정-2"), $300 / 90 days. Projects
 
 - Hard limit: $300 OR 90 days, whichever first; at ~₩10만/mo the 90-day
   clock (~mid-Sept 2026) wins. Then pay-as-you-go or services stop.
-- **STALE (2026-10-18): that expected expiry has passed, and nothing in
-  this repo records what happened after** (trial ended / converted to
-  paid / credit left). Do not assume it is still free; ask the owner or
-  have them check the Console before reasoning about cost.
+- **Owner's Console, read 2026-12-05 (replaces the 2026-10-18 STALE note):**
+  Free Trial credit ₩407,626 with **₩273 left**; whether the account is
+  upgraded to paid is still unknown — ask before reasoning about cost.
+  That trial covered the VM only ~4 days of October (Oct E2 core-hours
+  ≈ 1,442 / 7.83), so Nov's "+829%" is a billing switch, not a usage spike.
+- **Nov 2026 bill ₩332,819**, all one project `gen-lang-client-0325676393`
+  (this bot + stock bots on one line): Vertex ₩205,501 · Compute ₩124,128
+  (E2 core+RAM ₩87,550 · 100 GiB pd-balanced ₩13,433 · snapshots
+  202.7 GiB-mo ₩13,617) · network ₩2,905. Discounts ₩0 (no CUD; E2 gets no
+  SUD). Implied FX ≈ ₩1,343/$ (`cost.py` uses 1,400).
+- **`cost.db` covers well under half of Vertex** (Nov ₩79,722). Token
+  reconciliation, Nov, cost.db vs bill:
+  - Flash-Lite: 115.4M in / 24.6M out vs 117.5M / 26.7M. Matches.
+  - Embeddings: 42.1M vs 87.7M. Most likely under-counted ×2.08: Vertex
+    `embed_content` has no usage_metadata, so `embed.py` falls back to
+    chars/4, which undercounts Korean. The real count is in
+    `embeddings[i].statistics.token_count`. Not yet checked: whether the
+    stock bots also embed.
+  - Flash: 28.4M in / 8.4M out vs 123.9M / 20.0M. This is the gap. It
+    includes 70M "Text Input (Long)" tokens, i.e. >200K-token prompts, and
+    no path here sends those.
+  - By subtraction, ~₩12만/mo of Vertex (~₩7.8만 Flash plus most of the
+    ₩4만 in other SKUs) is the stock bots on the same project.
+    `~/stock/TradingAgents` uses gemini-2.5-pro with thinking 4096, and
+    flash. Inferred, not labelled (2026-12-05).
+- RAM measured 2026-12-05: host 15 Gi, 4.0 Gi available, swap 1.9/2.0 Gi,
+  bot 8.49/11 GiB → shrinking the VM's memory is not a cost lever.
 - Balance/₩0-net proof is Console-only (billing → 보고서/크레딧). Budget
   alert recommended, not yet set.
 - Don't chase another new account for fresh credits (dup card/phone
