@@ -56,9 +56,15 @@ _DB_FILES = [
     "cost.db",         # 비용 이력
     "meta.db",         # 문서 메타
     "pending.db",      # 보류 결정
+    "bookmarks.db",    # 🔖 링크 보관함 (수기 큐레이션)
 ]
 _JSON_GLOB = "*.json"   # wiki_*, ignored_*, notify_acks, dart_cap, …
 _DIR_TREES = ["wiki"]   # data/wiki/*.md
+# 🔖 link archive text copies (data/bookmarks/<id>.md). Its PDF copies
+# (up to 30MB each) stay out of the daily tar on purpose — the same PDF
+# also has an archive.org copy, and a few of them would dwarf the rest
+# of the backup.
+_TEXT_TREES = ["bookmarks"]
 
 
 def _access_token() -> str | None:
@@ -187,6 +193,14 @@ def _build_archive(out_path: str, workdir: str) -> int:
             if t.is_dir():
                 try:
                     tar.add(t, arcname=tree)
+                except OSError:
+                    log.warning("backup add tree failed: %s", tree)
+        for tree in _TEXT_TREES:
+            t = d / tree
+            if t.is_dir():
+                try:
+                    tar.add(t, arcname=tree, filter=lambda ti: (
+                        None if ti.name.lower().endswith(".pdf") else ti))
                 except OSError:
                     log.warning("backup add tree failed: %s", tree)
     return os.path.getsize(out_path)

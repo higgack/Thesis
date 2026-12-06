@@ -1620,6 +1620,7 @@ def _render_index(rows: list[dict], stats: dict, token: str = "") -> str:
         f"<a href='/{token}/wiki/' class='nav-shortcut'>📚 Wiki</a> "
         f"<a href='/{token}/notes/' class='nav-shortcut'>📒 Note</a> "
         f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
+        f"<a href='/{token}/links/' class='nav-shortcut'>🔖 Links</a> "
         f"<a href='/{token}/commands/' class='nav-shortcut'>📋 Commands</a> "
         "<a href='https://echodiary-eng.vercel.app/' class='nav-shortcut' "
         "target='_blank' rel='noopener'>📅 Daily</a> "
@@ -2182,6 +2183,7 @@ def _render_commands_page(token: str, lookup_guide: str,
         f"<a href='/{token}/wiki/' class='nav-shortcut'>📚 Wiki</a> "
         f"<a href='/{token}/notes/' class='nav-shortcut'>📒 Note</a> "
         f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
+        f"<a href='/{token}/links/' class='nav-shortcut'>🔖 Links</a> "
         "<a href='https://echodiary-eng.vercel.app/' class='nav-shortcut' "
         "target='_blank' rel='noopener'>📅 Daily</a> "
         "<a href='https://www.teumjournal.com/' class='nav-shortcut' "
@@ -2508,6 +2510,12 @@ def regenerate() -> None:
                 log.info("dashboard: wrote universe view")
         except Exception:
             log.exception("dashboard universe render failed (non-fatal)")
+        try:
+            from .links_render import render_links
+            if render_links(token):
+                log.info("dashboard: wrote links view")
+        except Exception:
+            log.exception("dashboard links render failed (non-fatal)")
         _FIRST_RUN = False
         try:
             import sys

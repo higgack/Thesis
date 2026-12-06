@@ -1,0 +1,603 @@
+"""🔖 Link archive — links kept for their ORIGINAL, not for learning.
+
+Owner request 2026-12-06: study links are already learned into notes/RAG,
+but finding the original page again was hard, and some links (YouTube,
+web pages) should be kept WITHOUT learning them at all. So:
+
+  • `links` (data/bookmarks.db) — every link posted to the 🔖 링크 보관함
+    channel. Saving costs ₩0: no LLM call anywhere on this path.
+  • Each saved link gets two free copies, made in the background by
+    `src/links/archive.py`: an archive.org snapshot (`archive_url`) and a
+    text copy on the VM (`data/bookmarks/<id>.md`, or `.pdf` for a PDF).
+  • `search_all()` merges these links with the http sources already in
+    notes.db (학습노트) and meta.db (RAG documents) into ONE list, so the
+    owner never has to remember where a link went. Those two DBs are
+    opened READ-ONLY here — this module never writes to them.
+
+Self-contained on purpose: sqlite3 + config only, because the 200MB
+dashboard container imports it for the /links API. Do not import the
+vector store, the notes package or anything that pulls Gemini in.
+
+Every function here is synchronous sqlite — the bot must call them via
+`asyncio.to_thread` (AGENTS.md: no sync sqlite on the event loop).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+from .. import config
+
+log = logging.getLogger(__name__)
+
+_KST = timezone(timedelta(hours=9))
+_DB = config.DATA_DIR / "bookmarks.db"
+SNAP_DIR = config.DATA_DIR / "bookmarks"
+_BIND_FILE = config.DATA_DIR / "bookmarks_channel.json"
+_META_DB = config.DATA_DIR / "meta.db"
+_NOTES_DB = config.DATA_DIR / "notes.db"
+
+# Same buckets as the study-notes dashboard (server._NOTE_CATS) plus
+# 미분류 — a link posted without a matching #tag lands there and the owner
+# sorts it on the dashboard later (no LLM classifier: saving stays ₩0).
+CATEGORIES = ("미분류", "종목", "산업", "전략", "투자론", "스터디", "반도체",
+              "AI", "코인", "공부", "대학원", "부동산", "그외")
+
+# Background copy attempts per link (archive.org is often slow/limited).
+MAX_ATTEMPTS = 3
+
+
+def _now() -> str:
+    return datetime.now(_KST).isoformat(timespec="seconds")
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  url TEXT NOT NULL,
+  url_key TEXT NOT NULL UNIQUE,
+  title TEXT DEFAULT '',
+  kind TEXT DEFAULT 'web',
+  tags TEXT DEFAULT '',
+  memo TEXT DEFAULT '',
+  important INTEGER DEFAULT 0,
+  category TEXT DEFAULT '미분류',
+  created TEXT NOT NULL,
+  archive_url TEXT DEFAULT '',
+  archive_state TEXT DEFAULT 'pending',
+  snap_file TEXT DEFAULT '',
+  snap_len INTEGER DEFAULT 0,
+  snap_state TEXT DEFAULT 'pending',
+  attempts INTEGER DEFAULT 0,
+  chat_id TEXT DEFAULT '',
+  msg_id INTEGER DEFAULT 0,
+  reply_id INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_links_created ON links(created DESC);
+"""
+_READY = False
+
+
+@contextmanager
+def _conn():
+    """Commit AND close (a bare sqlite3.Connection context only commits).
+    Creates the table on first use in each process — the dashboard
+    container can query before the bot has ever run init()."""
+    global _READY
+    c = sqlite3.connect(str(_DB), timeout=30)
+    c.row_factory = sqlite3.Row
+    try:
+        c.execute("PRAGMA journal_mode=WAL")
+        if not _READY:
+            c.executescript(_SCHEMA)
+            cols = {r[1] for r in c.execute("PRAGMA table_info(links)")}
+            if "category" not in cols:
+                c.execute("ALTER TABLE links ADD COLUMN category TEXT "
+                          "DEFAULT '미분류'")
+            _READY = True
+        yield c
+        c.commit()
+    finally:
+        c.close()
+
+
+@contextmanager
+def _ro(path: Path):
+    """Read-only connection to another subsystem's DB (notes/meta)."""
+    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+    c.row_factory = sqlite3.Row
+    try:
+        yield c
+    finally:
+        c.close()
+
+
+def init() -> None:
+    SNAP_DIR.mkdir(parents=True, exist_ok=True)
+    with _conn():
+        pass
+
+
+# ------------------------------------------------------------ helpers ---
+
+_TRACKING_PARAMS = re.compile(
+    r"^(utm_\w+|fbclid|gclid|igshid|si|feature|ref|ref_src|s|t)$", re.I)
+_YT_RE = re.compile(
+    r"(?:youtube\.com/watch\?(?:.*&)?v=|youtu\.be/|youtube\.com/shorts/|"
+    r"youtube\.com/embed/|youtube\.com/live/)([\w-]{11})")
+
+
+def url_key(url: str) -> str:
+    """Normalised identity for dedup across the three sources: scheme and
+    'www.' dropped, tracking params / fragment / trailing slash removed,
+    every YouTube form collapsed to its video id. Different URLs that
+    open the same page should collide; that is the whole point."""
+    u = (url or "").strip()
+    m = _YT_RE.search(u)
+    if m:
+        return "youtube:" + m.group(1)
+    try:
+        p = urlparse(u)
+    except ValueError:
+        return u.lower()
+    host = (p.netloc or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host.startswith("m.") and host[2:] in ("blog.naver.com",):
+        host = host[2:]
+    q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
+         if not _TRACKING_PARAMS.match(k)]
+    path = p.path.rstrip("/")
+    return urlunparse(("", host, path, "", urlencode(q), "")).lstrip("/")
+
+
+_KIND_RULES = (
+    ("youtube", ("youtube.com", "youtu.be")),
+    ("notion", ("notion.site", "notion.so")),
+    ("evernote", ("evernote.com",)),
+    ("blog", ("blog.naver.com", "tistory.com", "brunch.co.kr", "velog.io",
+              "medium.com", "blogspot.com", "substack.com", "post.naver.com")),
+    ("x", ("x.com", "twitter.com")),
+    ("paper", ("arxiv.org", "doi.org", "sciencedirect.com", "ieee.org",
+               "nature.com", "springer.com", "dbpia.co.kr", "riss.kr")),
+)
+KIND_LABELS = {
+    "youtube": "▶ 유튜브", "notion": "N 노션", "evernote": "E 에버노트",
+    "blog": "✎ 블로그", "x": "𝕏 X", "paper": "📄 논문", "pdf": "PDF",
+    "web": "🌐 웹",
+}
+
+
+def kind_of(url: str) -> str:
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return "web"
+    host = (p.netloc or "").lower()
+    for kind, hosts in _KIND_RULES:
+        if any(host == h or host.endswith("." + h) for h in hosts):
+            return kind
+    if p.path.lower().endswith(".pdf"):
+        return "pdf"
+    return "web"
+
+
+_URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.I)
+_TAG_RE = re.compile(r"(?<![\w/])#([\w가-힣\-\.&]+)", re.U)
+
+
+def parse_post(text: str, entity_urls: list[str] | None = None,
+               ) -> tuple[list[str], list[str], str]:
+    """(urls, tags, memo) from one channel post.
+
+    Tags are the #words; memo is whatever text is left once URLs and
+    tags are removed. `entity_urls` carries Telegram text_link targets
+    (a link hidden behind anchor text never appears in the raw text)."""
+    text = text or ""
+    urls: list[str] = []
+    for u in list(entity_urls or []) + _URL_RE.findall(text):
+        u = u.rstrip(").,;]>»”’'\"")
+        if u.lower().startswith(("http://", "https://")) and u not in urls:
+            urls.append(u)
+    tags: list[str] = []
+    for t in _TAG_RE.findall(_URL_RE.sub(" ", text)):
+        t = t.strip(".-")
+        if t and t not in tags:
+            tags.append(t)
+    memo = _URL_RE.sub(" ", text)
+    memo = _TAG_RE.sub(" ", memo)
+    memo = re.sub(r"[ \t]+", " ", memo)
+    memo = "\n".join(ln.strip() for ln in memo.splitlines() if ln.strip())
+    return urls, tags, memo[:2000]
+
+
+def _merge_tags(old: str, new: list[str]) -> str:
+    cur = [t for t in (old or "").split() if t]
+    for t in new:
+        if t not in cur:
+            cur.append(t)
+    return " ".join(cur)
+
+
+# --------------------------------------------------------------- CRUD ---
+
+def add(url: str, *, tags: list[str] | None = None, memo: str = "",
+        title: str = "", chat_id: str = "", msg_id: int = 0,
+        ) -> tuple[dict, bool]:
+    """Insert, or merge tags/memo into the existing row for the same page.
+    Returns (row, created)."""
+    key = url_key(url)
+    with _conn() as c:
+        row = c.execute("SELECT * FROM links WHERE url_key=?", (key,)).fetchone()
+        if row:
+            new_tags = _merge_tags(row["tags"], tags or [])
+            new_memo = row["memo"] or ""
+            if memo and memo not in new_memo:
+                new_memo = (new_memo + "\n" + memo).strip()
+            c.execute("UPDATE links SET tags=?, memo=? WHERE id=?",
+                      (new_tags, new_memo, row["id"]))
+            out = dict(row)
+            out.update(tags=new_tags, memo=new_memo)
+            return out, False
+        # A #tag that names a category (#종목, #AI …) files the link there.
+        cat = next((t for t in (tags or []) if t in CATEGORIES), "미분류")
+        cur = c.execute(
+            "INSERT INTO links (url, url_key, title, kind, tags, memo, "
+            "category, created, chat_id, msg_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (url, key, title[:300], kind_of(url), _merge_tags("", tags or []),
+             memo, cat, _now(), str(chat_id or ""), int(msg_id or 0)))
+        row = c.execute("SELECT * FROM links WHERE id=?",
+                        (cur.lastrowid,)).fetchone()
+        return dict(row), True
+
+
+def get(link_id: int) -> dict | None:
+    with _conn() as c:
+        row = c.execute("SELECT * FROM links WHERE id=?", (link_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def set_fields(link_id: int, **fields) -> None:
+    allowed = {"title", "tags", "memo", "important", "category", "archive_url",
+               "archive_state", "snap_file", "snap_len", "snap_state",
+               "attempts", "reply_id", "kind"}
+    cols = [k for k in fields if k in allowed]
+    if not cols:
+        return
+    with _conn() as c:
+        c.execute(
+            f"UPDATE links SET {', '.join(k + '=?' for k in cols)} WHERE id=?",
+            [fields[k] for k in cols] + [link_id])
+
+
+def edit(link_id: int, *, memo: str | None = None, tags: str | None = None,
+         important: bool | None = None, title: str | None = None,
+         category: str | None = None) -> bool:
+    """Dashboard edits. Tags arrive as free text ("#SEA 동남아")."""
+    fields: dict = {}
+    if title is not None and title.strip():
+        fields["title"] = title.strip()[:300]
+    if category is not None:
+        if category not in CATEGORIES:
+            return False
+        fields["category"] = category
+    if memo is not None:
+        fields["memo"] = memo.strip()[:2000]
+    if tags is not None:
+        fields["tags"] = _merge_tags(
+            "", [t.lstrip("#") for t in tags.replace(",", " ").split()
+                 if t.lstrip("#")])
+    if important is not None:
+        fields["important"] = 1 if important else 0
+    if not fields or not get(link_id):
+        return False
+    set_fields(link_id, **fields)
+    return True
+
+
+def delete(link_id: int) -> bool:
+    row = get(link_id)
+    if not row:
+        return False
+    with _conn() as c:
+        c.execute("DELETE FROM links WHERE id=?", (link_id,))
+    f = snap_path(row)
+    if f:
+        try:
+            f.unlink(missing_ok=True)
+        except OSError:
+            log.warning("bookmark snapshot unlink failed: %s", f)
+    return True
+
+
+def snap_path(row: dict) -> Path | None:
+    """Absolute path of a link's text/PDF copy, or None. The stored name
+    is re-validated so a tampered DB value can't point outside SNAP_DIR."""
+    name = (row or {}).get("snap_file") or ""
+    if not re.fullmatch(r"\d+\.(md|pdf)", name):
+        return None
+    return SNAP_DIR / name
+
+
+def needs_work(limit: int = 20) -> list[dict]:
+    """Links whose archive.org copy or text copy is still missing, oldest
+    first, under the attempt cap."""
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT * FROM links WHERE attempts < ? AND "
+            "(archive_state IN ('pending','fail') OR "
+            " snap_state IN ('pending','fail')) "
+            "ORDER BY id LIMIT ?", (MAX_ATTEMPTS, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def by_reply(chat_id: str, reply_id: int) -> list[dict]:
+    """Links listed in one bot reply (one post can carry several URLs)."""
+    with _conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM links WHERE chat_id=? AND reply_id=? ORDER BY id",
+            (str(chat_id), int(reply_id)))]
+
+
+def recent(limit: int = 15) -> list[dict]:
+    with _conn() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM links ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def stats() -> dict:
+    with _conn() as c:
+        n = c.execute("SELECT COUNT(*) FROM links").fetchone()[0]
+        a = c.execute("SELECT COUNT(*) FROM links WHERE archive_state='ok'"
+                      ).fetchone()[0]
+        s = c.execute("SELECT COUNT(*) FROM links WHERE snap_state='ok'"
+                      ).fetchone()[0]
+    return {"links": n, "archived": a, "snapped": s}
+
+
+# ------------------------------------------------------ channel binding ---
+
+def bound_channel() -> str | None:
+    """The 🔖 channel id. `.env LINKS_CHANNEL_ID` wins; otherwise the id
+    saved by the owner-confirmed /links_bind flow."""
+    env = (os.getenv("LINKS_CHANNEL_ID", "") or "").strip()
+    if env:
+        return env
+    for p in (_BIND_FILE, _BIND_FILE.with_suffix(".json.bak")):
+        try:
+            cid = str(json.loads(p.read_text(encoding="utf-8")).get("chat_id")
+                      or "").strip()
+            if cid:
+                return cid
+        except (OSError, ValueError, AttributeError):
+            continue
+    return None
+
+
+def bind_channel(chat_id: str, title: str = "") -> None:
+    """Atomic write (tmp → fsync → rename) + .bak of the previous value."""
+    payload = json.dumps({"chat_id": str(chat_id), "title": title,
+                          "bound_at": _now()}, ensure_ascii=False)
+    if _BIND_FILE.exists():
+        try:
+            _BIND_FILE.with_suffix(".json.bak").write_text(
+                _BIND_FILE.read_text(encoding="utf-8"), encoding="utf-8")
+        except OSError:
+            pass
+    tmp = _BIND_FILE.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(payload)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, _BIND_FILE)
+
+
+# ----------------------------------------------------- merged search ---
+
+def _matcher(q: str):
+    """Every whitespace token must match. ASCII tokens match at a word
+    START only, so "SEA" finds "Sea Limited" / "Sea-Limited-SE" but not
+    "research"; Korean tokens match anywhere (no word boundaries there)."""
+    toks = [t.lstrip("#").lower() for t in (q or "").split() if t.lstrip("#")]
+    pats = []
+    for t in toks:
+        if re.fullmatch(r"[a-z0-9.&\-]+", t):
+            pats.append(re.compile(r"(?<![a-z0-9])" + re.escape(t)))
+        else:
+            pats.append(re.compile(re.escape(t)))
+
+    def ok(hay: str) -> bool:
+        h = (hay or "").lower()
+        return all(p.search(h) for p in pats)
+    return toks, ok
+
+
+def _like_clause(cols: list[str], toks: list[str]) -> tuple[str, list]:
+    """SQL prefilter: each token LIKE-matches at least one column. The
+    Python matcher then applies the word-start rule exactly."""
+    if not toks:
+        return "", []
+    parts, args = [], []
+    for t in toks:
+        parts.append("(" + " OR ".join(f"{c} LIKE ?" for c in cols) + ")")
+        args.extend([f"%{t}%"] * len(cols))
+    return " AND " + " AND ".join(parts), args
+
+
+def search_all(q: str = "", *, src: str = "all", kind: str = "",
+               category: str = "", important_only: bool = False,
+               offset: int = 0,
+               limit: int = 100) -> dict:
+    """One list over 🔖 links + 학습노트 + RAG, deduped by url_key.
+
+    Returns {"items": [...], "total": N, "has_more": bool,
+    "counts": {"bm": a, "note": b, "rag": c}}. With no query, `total`
+    sums the three sources and can over-count pages present in several
+    of them (the UI labels it 약)."""
+    toks, ok = _matcher(q)
+    offset = max(0, int(offset))
+    limit = max(1, min(500, int(limit)))
+    # Without a query each source only needs its newest offset+limit rows
+    # (merged by date afterwards); with one, filtering happens in Python
+    # so pull a generous candidate set.
+    cap = 3000 if (toks or kind) else offset + limit + 50
+    want = {"bm", "note", "rag"} if src in ("", "all") else {src}
+    if category:
+        want.discard("rag")          # RAG documents carry no category
+    merged: dict[str, dict] = {}
+    counts = {"bm": 0, "note": 0, "rag": 0}
+
+    def _put(key: str, item: dict, which: str) -> None:
+        cur = merged.get(key)
+        if cur is None:
+            item["srcs"] = [which]
+            merged[key] = item
+            return
+        if which not in cur["srcs"]:
+            cur["srcs"].append(which)
+        for f in ("note_id", "doc_id", "category", "bm"):
+            if item.get(f) and not cur.get(f):
+                cur[f] = item[f]
+        if which == "bm":                    # the owner's own filing wins
+            cur["category"] = item["category"]
+        # A saved link's own title wins; an empty one is filled from
+        # whichever source knows the page.
+        if (which == "bm" and item["title"]) or not cur["title"]:
+            cur["title"] = item["title"] or cur["title"]
+        cur["date"] = max(cur["date"], item["date"])
+
+    # 🔖 saved links
+    if "bm" in want:
+        try:
+            with _conn() as c:
+                w, a = _like_clause(["title", "url", "tags", "memo"], toks)
+                extra, ea = "", []
+                if important_only:
+                    extra += " AND important=1"
+                if category:
+                    extra += " AND category=?"
+                    ea.append(category)
+                w += extra
+                a += ea
+                if not toks:
+                    counts["bm"] = c.execute(
+                        "SELECT COUNT(*) FROM links WHERE 1=1" + extra, ea
+                    ).fetchone()[0]
+                rows = c.execute(
+                    f"SELECT * FROM links WHERE 1=1{w} "
+                    f"ORDER BY created DESC LIMIT ?", a + [cap]).fetchall()
+            for r in rows:
+                r = dict(r)
+                if toks and not ok(" ".join((r["title"], r["url"], r["tags"],
+                                             r["memo"]))):
+                    continue
+                _put(r["url_key"], {
+                    "url": r["url"], "title": r["title"] or "",
+                    "kind": r["kind"] or kind_of(r["url"]),
+                    "date": r["created"] or "", "note_id": "", "doc_id": "",
+                    "category": r["category"] or "미분류",
+                    "bm": {k: r[k] for k in (
+                        "id", "tags", "memo", "important", "archive_url",
+                        "archive_state", "snap_state", "snap_len",
+                        "snap_file")}
+                    | {"snap": bool(snap_path(r) and snap_path(r).exists())},
+                }, "bm")
+        except sqlite3.Error:
+            log.exception("bookmarks: links query failed")
+
+    # 📝 study notes (read-only) — skipped when the user asked for ★ only
+    if "note" in want and not important_only and _NOTES_DB.exists():
+        try:
+            with _ro(_NOTES_DB) as c:
+                w, a = _like_clause(["title", "source_ref", "category"], toks)
+                base = ("FROM notes WHERE (source_ref LIKE 'http://%' OR "
+                        "source_ref LIKE 'https://%')")
+                ba: list = []
+                if category:
+                    base += " AND COALESCE(NULLIF(category,''),'그외')=?"
+                    ba.append(category)
+                a = ba + a
+                if not toks:
+                    counts["note"] = c.execute(
+                        "SELECT COUNT(*) " + base, ba).fetchone()[0]
+                rows = c.execute(
+                    f"SELECT id, title, source_ref, category, updated "
+                    f"{base}{w} ORDER BY updated DESC LIMIT ?",
+                    a + [cap]).fetchall()
+            for r in rows:
+                if toks and not ok(" ".join((r["title"] or "",
+                                             r["source_ref"] or "",
+                                             r["category"] or ""))):
+                    continue
+                url = (r["source_ref"] or "").strip()
+                _put(url_key(url), {
+                    "url": url, "title": r["title"] or url,
+                    "kind": kind_of(url), "date": r["updated"] or "",
+                    "note_id": r["id"], "doc_id": "",
+                    "category": r["category"] or "그외", "bm": None,
+                }, "note")
+        except sqlite3.Error:
+            log.exception("bookmarks: notes query failed")
+
+    # 🧠 RAG documents (read-only)
+    if "rag" in want and not important_only and _META_DB.exists():
+        try:
+            with _ro(_META_DB) as c:
+                w, a = _like_clause(["title", "source"], toks)
+                base = ("FROM documents WHERE (source LIKE 'http://%' OR "
+                        "source LIKE 'https://%')")
+                if not toks:
+                    counts["rag"] = c.execute(
+                        "SELECT COUNT(*) " + base).fetchone()[0]
+                rows = c.execute(
+                    f"SELECT id, title, source, ingested_at "
+                    f"{base}{w} ORDER BY ingested_at DESC LIMIT ?",
+                    a + [cap]).fetchall()
+            for r in rows:
+                if toks and not ok(" ".join((r["title"] or "",
+                                             r["source"] or ""))):
+                    continue
+                url = (r["source"] or "").strip()
+                _put(url_key(url), {
+                    "url": url, "title": r["title"] or url,
+                    "kind": kind_of(url), "date": r["ingested_at"] or "",
+                    "note_id": "", "doc_id": r["id"], "category": "",
+                    "bm": None,
+                }, "rag")
+        except sqlite3.Error:
+            log.exception("bookmarks: meta query failed")
+
+    items = list(merged.values())
+    for i in items:
+        i["title"] = i["title"] or i["url"]
+    if kind:
+        items = [i for i in items if i["kind"] == kind]
+    # Dates come as ISO strings with differing tz suffixes; the first 19
+    # chars (YYYY-MM-DDTHH:MM:SS) sort correctly across all three.
+    items.sort(key=lambda i: (i["date"] or "")[:19].replace(" ", "T"),
+               reverse=True)
+    if toks or kind:
+        total = len(items)
+        counts = {"bm": 0, "note": 0, "rag": 0}
+        for i in items:
+            for s in i["srcs"]:
+                counts[s] += 1
+    else:
+        total = sum(counts.values())
+    page = items[offset:offset + limit]
+    # `total` can over-count (no query → per-source sums, duplicates
+    # included), so "more" is decided from what was actually fetched:
+    # leftover merged rows, or a source holding more rows than its cap.
+    has_more = (len(items) > offset + len(page)
+                or (not (toks or kind) and any(n > cap for n in
+                                               counts.values())))
+    return {"items": page, "total": total, "has_more": has_more,
+            "counts": counts}

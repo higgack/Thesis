@@ -2012,6 +2012,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 📚 <b>위키</b>(매시 정시·요약 1일1회): /wiki · /wiki_today · /wiki_recent · /wiki_new · /wiki_lint · /wiki_status · /wiki_cost · /wiki_run · /wiki_drain · /wiki_split · /wiki_dedup · /wiki_prune · /wiki_prune_confirm · /wiki_fix · /wiki_fix_confirm · /wiki_rename · /wiki_delete · /wiki_backfill · /wiki_pending · /wiki_failed · /wiki_off · /wiki_on · 상세: /wiki_guide
 
 📒 <b>학습 노트</b>: /notes · /notes_resync · 상세: /notes_guide
+🔖 <b>링크 보관함</b>(원본만·₩0·대시보드 🔖Links): /links [kw] · 채널서 /links_bind
 
 🇰🇷 <b>한국</b>
   KIPRIS: /company_patents · /patent_detail · /citing_patents
@@ -2026,11 +2027,11 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 <b>【3. 핵심】</b> 자료→자동 수집·요약·임베딩·Obsidian · 자연어→에이전트 도구 자동 · 메모리 7턴(/reset) · 답변 끝 (자료 시점: YYYY.MM)
 
 <b>【4. 자연어 트리거】</b>
-🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)+가이던스+차트(누락시 표에서 자동 보강·이상치 경고)
+🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)+가이던스+차트(누락 자동 보강·이상치 경고)
 
 <b>【5. 자료 인입】</b> URL·PDF·PPTX·DOCX·XLSX·HWP/HWPX·이미지·음성·영상·YouTube·텍스트 전송
-• PDF 텍스트 자동(PyMuPDF). sparse PDF는 <b>자동 OCR 0p</b> + 학습 직후 3-버튼 [📄 OCR / 📝 텍스트만 / 🚫]. image-only 3p · [OCR] 강제 · 음성=Gemini STT · 영상=Gemini 네이티브 이해(20MB 한도) · YouTube=자막→음성→Gemini URL(유료) · <b>.txt/.md/.csv 학습 제외</b>
-차단: LinkedIn/FB/IG · Reuters/Bloomberg/WSJ/FT/NYT/WaPo · claude.ai(→PDF 인쇄해 파일로)
+• PDF 텍스트 자동. sparse PDF는 <b>자동 OCR 0p</b> + 학습 직후 3-버튼 [📄 OCR / 📝 텍스트만 / 🚫]. image-only 3p · [OCR] 강제 · 음성=Gemini STT · 영상=Gemini 네이티브 이해(20MB 한도) · YouTube=자막→음성→Gemini URL(유료) · <b>.txt/.md/.csv 학습 제외</b>
+차단: LinkedIn/FB/IG · Reuters/Bloomberg/WSJ/FT/NYT/WaPo · claude.ai(→PDF로)
 
 <b>【6. 자동 포워딩】</b> .env LISTEN_CHANNELS·LISTEN_PLAIN_CHANNELS
 [Noah 디지스트] 📋 TG 원문 fetch / 📰 Substack URL relay / 그 외 drop
@@ -2043,7 +2044,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 <b>【8. Retry】</b> 자동1회→/failed(🔁3회후폐기) · in_flight→자동재개
 
-<b>【9. 문제해결】</b> 본문비어→차단 · 막힘→/queue_panic · /reset · CPU 과부하 5분+ 지속시 자동 재시작(VM 감시)
+<b>【9. 문제해결】</b> 본문비어→차단 · 막힘→/queue_panic · /reset · CPU 과부하 5분+→자동 재시작
 
 <b>【10. 백엔드】</b> ✅ EPO·ScienceON·NTIS · ⏳ KIPRIS·NTIS 승인대기"""
 
@@ -2589,6 +2590,41 @@ WIKI_ENABLED=0(Chroma/meta.db 안 건드려 끄면 기존 RAG 그대로) · 상�
 • <b>/notes_resync [N]</b> 제목만 보고 잘못 합성된 URL·유튜브 노트를 다시
   가져와 재합성(제자리 — id·복습진도·중요·메모 유지). N 기본 10, 최대 50.
   결과가 기존보다 나쁘면(절반 미만·문항 0개·모델 폭주) 덮어쓰지 않고 보존.
+
+═══════════════════════════════════════
+<b>🔖 15. 링크 보관함</b>
+═══════════════════════════════════════
+
+학습(노트·RAG)과 별개로 <b>원문 링크만 보관</b>하는 곳. 유튜브·웹·노션·PDF
+링크를 보관함 채널에 올리면 학습하지 않고 저장만 한다(₩0, AI 호출 없음).
+저장 직후 무료 사본 두 개를 백그라운드로 만든다:
+• 🗄 archive.org 사본 — 원문이 지워져도 열림(공개 사본)
+• 📄 본문 사본 — VM에 글자로 저장(PDF는 파일 그대로, 30MB까지).
+  유튜브는 자막이 있을 때만(무료 경로만 씀 — 음성 받아쓰기 안 함)
+실패하면 30분마다 최대 3번 다시 시도하고, 결과는 채널 답장에 고쳐 적는다.
+
+<b>올리는 법</b> (보관함 채널)
+링크만 붙여넣어도 저장된다(#·메모는 선택). 제목은 링크에서 자동으로 가져오고,
+못 가져오면 주소로 두었다가 대시보드에서 ✏ 제목으로 바꾸면 된다.
+<code>#종목 #SEA 실적 정리 https://...</code>
+#단어 = 태그 · 나머지 글 = 메모 · 링크 여러 개도 한 번에.
+카테고리는 학습노트와 같은 칸(종목·산업·전략·…·그외) + 미분류. #종목처럼
+카테고리 이름을 태그로 달면 그 칸에, 아니면 미분류로 들어가고 대시보드
+드롭다운에서 옮긴다.
+같은 링크(추적용 ?utm 꼬리표만 다른 것 포함)는 새로 만들지 않고 태그·메모만 합친다.
+
+<b>채널 연결</b> (처음 한 번)
+채널을 만들고 봇을 관리자로 추가 → 그 채널에 <b>/links_bind</b> 입력 →
+개인 대화창에 뜬 [✅ 연결] 누르기. .env 수정 필요 없음.
+
+<b>명령어</b>
+• <b>/links</b> 보관함 개수 + 최근 15개
+• <b>/links &lt;검색어|#태그&gt;</b> 🔖 보관함 + 📝 학습노트 + 🧠 RAG의 원문 링크를
+  한 번에 찾음(같은 링크는 한 줄). 영문은 단어 앞부분 기준 — "SEA"가
+  research에는 안 걸림. 보관함 채널에서 쳐도 됨.
+• 대시보드 🔖 Links: 카테고리별 보기·검색·출처/종류 필터·★·제목/카테고리/태그/메모
+  수정·🗑(보관함에서만 삭제,
+  학습노트·RAG는 그대로)
 """
 
 
@@ -9634,6 +9670,22 @@ async def on_channel_post(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if head and head[0].split("@", 1)[0].lower() in ("/help", "/start"):
         await cmd_start(update, ctx)
         return
+    # 🔖 link-archive channel (+ its owner-confirmed /links_bind) — saves
+    # links only, never learns them. Checked before the channel filter
+    # below, which would otherwise drop the not-yet-bound channel.
+    try:
+        from .links import telegram as _links_tg
+        if await _links_tg.maybe_handle_channel_post(msg, ctx):
+            return
+    except Exception:
+        log.exception("link-archive channel routing failed (non-fatal)")
+        # A crash on a 🔖 post must not fall through into learning it.
+        try:
+            from .store import bookmarks as _bm
+            if str(msg.chat.id) == (_bm.bound_channel() or ""):
+                return
+        except Exception:
+            pass
     # Dedicated study-notes channel → route to the 체화 pipeline instead
     # of the brain ingest (keeps study material out of the wiki).
     if config.STUDY_CHANNEL_ID and str(msg.chat.id) == config.STUDY_CHANNEL_ID:
@@ -15385,6 +15437,12 @@ def main():
         _notes_tg.register(app)
     except Exception:
         log.exception("study-notes handler registration failed (non-fatal)")
+    # 🔖 link archive: /links, /links_bind confirm, copy-retry job.
+    try:
+        from .links import telegram as _links_tg
+        _links_tg.register(app)
+    except Exception:
+        log.exception("link-archive handler registration failed (non-fatal)")
     app.add_handler(CommandHandler("queue", cmd_queue))
     app.add_handler(CommandHandler("audit", cmd_audit))
     app.add_handler(CommandHandler("blocked_hosts", cmd_blocked_hosts))

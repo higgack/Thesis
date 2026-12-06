@@ -1,0 +1,347 @@
+"""🔖 Links — one page for every original link (2026-12-06 owner request).
+
+Lists 🔖 saved links (data/bookmarks.db) together with the http sources of
+학습노트 and RAG documents, so "where was that article?" never depends on
+remembering which pipeline it went through. See src/store/bookmarks.py.
+
+Unlike the other pages this one is a static SHELL: the rows come from the
+dashboard server's `/<token>/links/api` (bookmarks.search_all) at view
+time. RAG alone holds tens of thousands of URLs — embedding them would
+make a multi-MB page that is stale by the next ingest.
+
+Colours: tokens from widgets.DESIGN_TOKENS_CSS only (DESIGN.md — never
+invent a colour; preflight section 7 ratchets that).
+"""
+from __future__ import annotations
+
+import html as _html
+import logging
+import os
+from pathlib import Path
+
+from .. import config
+from . import widgets as _widgets
+
+log = logging.getLogger(__name__)
+
+
+def _esc(s) -> str:
+    return _html.escape(str(s or ""), quote=True)
+
+
+_THEME_JS = """(function(){function a(){var h=parseInt(new Date().toLocaleString(
+'en-US',{timeZone:'Asia/Seoul',hour:'numeric',hour12:false}),10);
+document.documentElement.dataset.theme=(h>=19||h<7)?'dark':'light';}
+a();setInterval(a,60000);})();"""
+
+_CSS = _widgets.DESIGN_TOKENS_CSS + """
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 'Inter',-apple-system,BlinkMacSystemFont,"Segoe UI",
+"Apple SD Gothic Neo","Noto Sans KR",sans-serif;-webkit-font-smoothing:antialiased;
+background:var(--bg);color:var(--text)}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.layout{max-width:900px;margin:0 auto;padding:28px 16px 80px}
+header h1{font-size:22px;margin:0 0 4px;color:var(--heading)}
+header .sub{color:var(--muted);font-size:13px;line-height:2}
+.nav{display:inline-flex;align-items:center;padding:2px 10px;border-radius:12px;
+background:var(--accent);color:#fff!important;font-weight:600;font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+gap:12px;margin:18px 0}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+padding:14px 16px;box-shadow:var(--shadow)}
+.card .label{font-size:11px;color:var(--muted);margin-bottom:6px}
+.card .value{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.help{font-size:12.5px;color:var(--muted);background:var(--panel-alt);
+border:1px solid var(--border-soft);border-radius:8px;padding:10px 12px;
+margin-bottom:12px;line-height:1.6}
+.controls{display:flex;gap:8px;margin:6px 0}
+.controls input{flex:1;min-width:0;background:var(--panel);
+border:1px solid var(--border-input);color:var(--text);padding:10px 14px;
+border-radius:8px;font-size:14px;outline:none}
+.controls input:focus{border-color:var(--primary)}
+.fbar{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.fbtn{background:var(--panel);border:1px solid var(--border);color:var(--text);
+font-size:12.5px;padding:5px 12px;border-radius:16px;cursor:pointer}
+.fbtn.active{background:var(--primary);border-color:var(--primary);color:#fff}
+.count{font-size:12.5px;color:var(--muted);margin:10px 2px}
+.row{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+padding:12px 14px;margin-bottom:8px;box-shadow:var(--shadow)}
+.row .top{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.row .src{white-space:nowrap}
+.row .kind{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.row .t{font-weight:600;flex:1;min-width:0;word-break:break-word}
+.catsel{font-size:11.5px;padding:1px 4px;border-radius:8px;
+background:var(--panel-alt);border:1px solid var(--border);color:var(--text)}
+.cat{font-size:11.5px;padding:1px 8px;border-radius:8px;
+background:var(--panel-alt);border:1px solid var(--border);color:var(--muted)}
+.row .date{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.row .url{font-size:11.5px;color:var(--muted);word-break:break-all;margin-top:2px}
+.row .tags{margin-top:6px;display:flex;gap:4px;flex-wrap:wrap}
+.tag{font-size:11.5px;padding:1px 8px;border-radius:10px;cursor:pointer;
+background:var(--panel-alt);border:1px solid var(--border);color:var(--accent)}
+.row .memo{margin-top:6px;font-size:13px;white-space:pre-wrap;
+word-break:break-word;padding:7px 10px;border-radius:8px;
+background:var(--panel-alt);border-left:3px solid var(--memo)}
+.row .acts{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.act{font-size:12px;padding:3px 9px;border-radius:12px;cursor:pointer;
+background:var(--panel);border:1px solid var(--border);color:var(--text)}
+.act.on{border-color:var(--important);color:var(--important)}
+.act.del{color:var(--danger)}
+.act.off{color:var(--muted);cursor:default}
+.row[data-imp="1"]{border-color:var(--important)}
+.more{display:block;margin:14px auto;padding:9px 22px;border-radius:8px;
+border:0;background:var(--primary);color:#fff;font-weight:600;cursor:pointer}
+.empty{color:var(--muted);text-align:center;padding:30px}
+"""
+
+_JS = r"""
+(function(){
+var TOKEN = document.body.dataset.token;
+var API = '/' + TOKEN + '/links/';
+var st = {q:'', src:'all', kind:'', cat:'', offset:0, total:0};
+var list = document.getElementById('list');
+var cnt = document.getElementById('cnt');
+var more = document.getElementById('more');
+var BADGE = {bm:'🔖', note:'📝', rag:'🧠'};
+var KIND = __KINDS__;
+var CATS = __CATS__;
+var seq = 0;
+
+function el(tag, cls, text){
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+function post(path, body){
+  return fetch(API + path, {method:'POST', headers:{'content-type':'application/json'},
+    body: JSON.stringify(body || {})}).then(function(r){
+      if (!r.ok) throw new Error('HTTP ' + r.status); return r.json();});
+}
+function row(it){
+  var bm = it.bm || null;
+  var d = el('div', 'row');
+  d.dataset.imp = bm && bm.important ? '1' : '0';
+  var top = el('div', 'top');
+  top.appendChild(el('span', 'src', it.srcs.map(function(s){return BADGE[s];}).join('')));
+  top.appendChild(el('span', 'kind', KIND[it.kind] || it.kind));
+  if (bm) {
+    var sel = el('select', 'catsel');
+    CATS.forEach(function(c){ var o = el('option', null, c); o.value = c;
+      if (c === it.category) o.selected = true; sel.appendChild(o); });
+    sel.title = '카테고리 변경';
+    sel.onchange = function(){
+      post(bm.id + '/edit', {category: sel.value}).then(function(){
+        it.category = sel.value;
+        if (st.cat && st.cat !== sel.value) d.remove();
+      }).catch(function(e){ alert('실패: ' + e.message); });
+    };
+    top.appendChild(sel);
+  } else if (it.category) {
+    top.appendChild(el('span', 'cat', it.category));
+  }
+  var a = el('a', 't', it.title || it.url);
+  a.href = it.url; a.target = '_blank'; a.rel = 'noopener';
+  top.appendChild(a);
+  top.appendChild(el('span', 'date', (it.date || '').slice(0, 10)));
+  d.appendChild(top);
+  d.appendChild(el('div', 'url', it.url));
+  if (bm && bm.tags) {
+    var tg = el('div', 'tags');
+    bm.tags.split(' ').forEach(function(t){
+      if (!t) return;
+      var c = el('span', 'tag', '#' + t);
+      c.onclick = function(){ q.value = '#' + t; go(); };
+      tg.appendChild(c);
+    });
+    d.appendChild(tg);
+  }
+  if (bm && bm.memo) d.appendChild(el('div', 'memo', bm.memo));
+  var acts = el('div', 'acts');
+  var o = el('a', 'act', '↗ 원문'); o.href = it.url; o.target = '_blank';
+  o.rel = 'noopener'; acts.appendChild(o);
+  if (it.note_id) {
+    var n = el('a', 'act', '📝 학습노트');
+    n.href = '/' + TOKEN + '/notes/note-' + encodeURIComponent(it.note_id) + '.html';
+    acts.appendChild(n);
+  }
+  if (bm) {
+    if (bm.archive_url) {
+      var w = el('a', 'act', '🗄 archive.org'); w.href = bm.archive_url;
+      w.target = '_blank'; w.rel = 'noopener'; acts.appendChild(w);
+    } else {
+      acts.appendChild(el('span', 'act off',
+        bm.archive_state === 'fail' ? '🗄 사본 실패' : '🗄 만드는 중'));
+    }
+    if (bm.snap) {
+      var s = el('a', 'act', /\.pdf$/.test(bm.snap_file || '')
+        ? '📎 PDF 보관본' : '📄 본문 보관본');
+      s.href = API + 'snap/' + bm.id; s.target = '_blank'; acts.appendChild(s);
+    } else {
+      acts.appendChild(el('span', 'act off',
+        bm.snap_state === 'fail' ? '📄 본문 없음' : '📄 만드는 중'));
+    }
+    var star = el('button', 'act' + (bm.important ? ' on' : ''), bm.important ? '★' : '☆');
+    star.onclick = function(){
+      var v = !bm.important;
+      post(bm.id + '/edit', {important: v}).then(function(){
+        bm.important = v ? 1 : 0; star.textContent = v ? '★' : '☆';
+        star.className = 'act' + (v ? ' on' : ''); d.dataset.imp = v ? '1' : '0';
+      }).catch(function(e){ alert('실패: ' + e.message); });
+    };
+    acts.appendChild(star);
+    var tt = el('button', 'act', '✏ 제목');
+    tt.onclick = function(){
+      var v = prompt('제목', it.title === it.url ? '' : it.title);
+      if (v === null || !v.trim()) return;
+      post(bm.id + '/edit', {title: v.trim()}).then(function(){
+        it.title = v.trim(); a.textContent = it.title;
+      }).catch(function(e){ alert('실패: ' + e.message); });
+    };
+    acts.appendChild(tt);
+    var ed = el('button', 'act', '✏ 태그·메모');
+    ed.onclick = function(){
+      var t = prompt('태그 (공백으로 구분, # 생략 가능)',
+        (bm.tags || '').split(' ').filter(Boolean).map(function(x){return '#' + x;}).join(' '));
+      if (t === null) return;
+      var m = prompt('메모', bm.memo || '');
+      if (m === null) return;
+      post(bm.id + '/edit', {tags: t, memo: m}).then(function(){ load(true); })
+        .catch(function(e){ alert('실패: ' + e.message); });
+    };
+    acts.appendChild(ed);
+    var del = el('button', 'act del', '🗑');
+    del.onclick = function(){
+      if (!confirm('보관함에서 지울까? (학습노트·RAG 쪽은 그대로)')) return;
+      post(bm.id + '/delete').then(function(){ d.remove(); })
+        .catch(function(e){ alert('실패: ' + e.message); });
+    };
+    acts.appendChild(del);
+  }
+  d.appendChild(acts);
+  return d;
+}
+function load(reset){
+  if (reset) { st.offset = 0; list.innerHTML = ''; }
+  var my = ++seq;
+  var u = API + 'api?q=' + encodeURIComponent(st.q) + '&src=' + st.src +
+          '&kind=' + st.kind + '&cat=' + encodeURIComponent(st.cat) + '&offset=' + st.offset + '&limit=100';
+  cnt.textContent = '불러오는 중…';
+  fetch(u).then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json(); }).then(function(j){
+    if (my !== seq) return;
+    if (reset && !j.items.length)
+      list.appendChild(el('div', 'empty', '매칭되는 링크가 없어요.'));
+    j.items.forEach(function(it){ list.appendChild(row(it)); });
+    st.offset += j.items.length; st.total = j.total;
+    var c = j.counts;
+    cnt.textContent = (st.q || st.kind || st.cat ? '' : '약 ') + j.total.toLocaleString() +
+      '개 (🔖 ' + c.bm.toLocaleString() + ' · 📝 ' + c.note.toLocaleString() +
+      ' · 🧠 ' + c.rag.toLocaleString() + ') · ' + st.offset.toLocaleString() + '개 표시';
+    more.style.display = j.has_more ? 'block' : 'none';
+    if (reset && !st.q && !st.kind && !st.cat && st.src === 'all') {
+      document.getElementById('n-bm').textContent = c.bm.toLocaleString();
+      document.getElementById('n-note').textContent = c.note.toLocaleString();
+      document.getElementById('n-rag').textContent = c.rag.toLocaleString();
+    }
+  }).catch(function(e){ cnt.textContent = '불러오기 실패: ' + e.message; });
+}
+var q = document.getElementById('q');
+var timer = null;
+function go(){ st.q = q.value.trim(); load(true); }
+q.addEventListener('input', function(){ clearTimeout(timer); timer = setTimeout(go, 350); });
+function chips(id, key){
+  document.querySelectorAll('#' + id + ' .fbtn').forEach(function(b){
+    b.onclick = function(){
+      document.querySelectorAll('#' + id + ' .fbtn').forEach(function(x){
+        x.classList.remove('active'); });
+      b.classList.add('active'); st[key] = b.dataset.v; load(true);
+    };
+  });
+}
+chips('fsrc', 'src'); chips('fkind', 'kind'); chips('fcat', 'cat');
+more.onclick = function(){ load(false); };
+var h = new URLSearchParams(location.search).get('q');
+if (h) { q.value = h; st.q = h; }
+load(true);
+})();
+"""
+
+
+def _page(token: str) -> str:
+    import json
+    from ..store.bookmarks import CATEGORIES, KIND_LABELS
+    t = _esc(token)
+    nav = " ".join(
+        f"<a class='nav' href='/{t}/{p}'>{label}</a>" for p, label in (
+            ("", "🧠 Archive"), ("kg/", "🕸 KG"), ("wiki/", "📚 Wiki"),
+            ("notes/", "📒 Note"), ("universe/", "🌌 Universe"),
+            ("commands/", "📋 Commands")))
+    kinds = "".join(
+        f"<button class='fbtn' data-v='{k}'>{_esc(v)}</button>"
+        for k, v in KIND_LABELS.items())
+    cats = "".join(
+        f"<button class='fbtn' data-v='{_esc(c)}'>{_esc(c)}</button>"
+        for c in CATEGORIES)
+    js = (_JS.replace("__KINDS__", json.dumps(KIND_LABELS, ensure_ascii=False))
+          .replace("__CATS__", json.dumps(list(CATEGORIES), ensure_ascii=False)))
+    return (
+        "<!DOCTYPE html><html lang='ko'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>🔖 Links</title><style>{_CSS}</style>"
+        f"<script>{_THEME_JS}</script></head>"
+        f"<body data-token='{t}'><div class='layout'>"
+        f"<header><h1>🔖 Links</h1><div class='sub'>{nav}</div></header>"
+        "<div class='stats'>"
+        "<div class='card'><div class='label'>🔖 보관만 한 링크</div>"
+        "<div class='value' id='n-bm'>–</div></div>"
+        "<div class='card'><div class='label'>📝 학습노트 링크</div>"
+        "<div class='value' id='n-note'>–</div></div>"
+        "<div class='card'><div class='label'>🧠 RAG 링크</div>"
+        "<div class='value' id='n-rag'>–</div></div></div>"
+        "<div class='help'>모든 원문 링크를 한곳에서 찾는 곳이야. "
+        "🔖 = 링크 보관함 채널에 올린 것(학습 안 함, archive.org 사본 + 본문 사본) · "
+        "📝 = 학습노트 · 🧠 = RAG. 같은 링크는 한 줄로 합쳐져. "
+        "영문 검색은 단어 앞부분 기준이라 'SEA'가 research에는 안 걸려. "
+        "<b>#태그</b>로도 찾을 수 있어. 보관함 링크는 카테고리(드롭다운)·"
+        "제목(✏)을 여기서 직접 정해 — 올릴 때 #종목 처럼 카테고리 이름을 "
+        "태그로 달면 그 칸에 바로 들어가.</div>"
+        "<div class='controls'><input id='q' type='search' "
+        "placeholder='종목·제목·주소·#태그 검색 (예: SEA, #동남아)'></div>"
+        "<div class='fbar' id='fsrc'>"
+        "<button class='fbtn active' data-v='all'>전체</button>"
+        "<button class='fbtn' data-v='bm'>🔖 보관함</button>"
+        "<button class='fbtn' data-v='note'>📝 학습노트</button>"
+        "<button class='fbtn' data-v='rag'>🧠 RAG</button>"
+        "<button class='fbtn' data-v='imp'>★ 중요</button></div>"
+        "<div class='fbar' id='fcat'>"
+        "<button class='fbtn active' data-v=''>모든 카테고리</button>"
+        f"{cats}</div>"
+        "<div class='fbar' id='fkind'>"
+        "<button class='fbtn active' data-v=''>모든 종류</button>"
+        f"{kinds}</div>"
+        "<div class='count' id='cnt'></div><div id='list'></div>"
+        "<button class='more' id='more' style='display:none'>더 보기</button>"
+        f"</div><script>{js}</script></body></html>"
+    )
+
+
+def render_links(token: str) -> bool:
+    """Write <token>/links/index.html when its content changed. The page
+    is a fixed shell (data comes from the API), so after the first boot
+    this is a read + compare per tick."""
+    if not token:
+        return False
+    out_dir = Path(config.DATA_DIR) / "dashboard" / token / "links"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    idx = out_dir / "index.html"
+    html = _page(token)
+    try:
+        if idx.read_text(encoding="utf-8") == html:
+            return False
+    except OSError:
+        pass
+    tmp = out_dir / f"index.html.{os.getpid()}.tmp"
+    tmp.write_text(html, encoding="utf-8")
+    os.replace(tmp, idx)
+    return True

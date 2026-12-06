@@ -251,8 +251,14 @@ def _rewrite_for_better_fetch(url: str) -> str:
     return url
 
 
-async def load_url(url: str) -> tuple[str, str, str | None, list[str]]:
+async def load_url(url: str, *, free_only: bool = False,
+                   ) -> tuple[str, str, str | None, list[str]]:
     """Returns (title, text, hint_summary, outlinks).
+
+    free_only=True (🔖 link archive, 2026-12-06) skips every path that
+    can cost money or quota: YouTube's Gemini transcription fallbacks,
+    PDF extraction (its OCR is Gemini Vision) and the capped OpenDART
+    API. A PDF / caption-less video then comes back with an empty body.
 
     hint_summary is a free, source-provided abstract / og:description that
     can replace LLM summarization when good enough.
@@ -262,7 +268,7 @@ async def load_url(url: str) -> tuple[str, str, str | None, list[str]]:
     Empty for youtube / arxiv / pdf / blocked-host results."""
     yt = is_youtube(url)
     if yt:
-        t, b, h = await load_youtube(yt, url)
+        t, b, h = await load_youtube(yt, url, free_only=free_only)
         return t, b, h, []
     if m := _ARXIV_RE.search(url):
         # "/pdf/2401.12345.pdf" — the id class [\w.\-] swallows ".pdf",
@@ -279,7 +285,7 @@ async def load_url(url: str) -> tuple[str, str, str | None, list[str]]:
         rt, rb, rh = await _load_reddit(url)
         if rb and len(rb) >= _MIN_BODY_CHARS:
             return rt or url[:200], rb, rh, []
-    if "dart.fss.or.kr" in url:
+    if "dart.fss.or.kr" in url and not free_only:
         # DART 공시: 뷰어 페이지는 본문이 JS/iframe이라 trafilatura가 TOC만
         # 긁는다. OpenDART 원문 API(키 필요)로 전체 문서를 받는다. 키가
         # 없거나 실패하면 일반 fetch 경로로 폴백(예전처럼 하드블록하지 않음).
@@ -318,6 +324,8 @@ async def load_url(url: str) -> tuple[str, str, str | None, list[str]]:
             r.raise_for_status()
             ct = r.headers.get("content-type", "").lower()
             if "application/pdf" in ct or r.content[:5] == b"%PDF-":
+                if free_only:
+                    return "", "", None, []
                 t, b, h = await _load_pdf_from_bytes(r.content, str(r.url))
                 return t, b, h, []
             html = r.text
@@ -887,7 +895,10 @@ async def _fetch_youtube_audio(video_id: str) -> tuple[bytes, str]:
     return data, mime
 
 
-async def load_youtube(video_id: str, url: str) -> tuple[str, str, str | None]:
+async def load_youtube(video_id: str, url: str, *, free_only: bool = False,
+                       ) -> tuple[str, str, str | None]:
+    """free_only=True stops after the two free caption fetchers — no
+    Gemini transcription (see load_url)."""
     title = f"YouTube {video_id}"
     description = None
     try:
@@ -936,6 +947,8 @@ async def load_youtube(video_id: str, url: str) -> tuple[str, str, str | None]:
     yt_dlp_text = await _fetch_youtube_subs_yt_dlp(video_id)
     if yt_dlp_text:
         return title, yt_dlp_text, description
+    if free_only:
+        return title, "", description
 
     # Final fallback: no captions anywhere (the common reason a video lands
     # here) → download the audio and let Gemini transcribe it on ANSWER_MODEL

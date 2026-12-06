@@ -110,6 +110,11 @@ _KG_ENTITY_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/kg/entity/?$")
 # the static page's initial cap ('더 보기' pagination, browse-everything).
 _KG_MORE_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/kg/more/?$")
 _KG_MORE_MAX_LIMIT = 5000
+# 🔖 Links page (src/dashboard/links_render.py): merged list API, the VM
+# copy of one saved link, and edit/delete of a saved link.
+_LINKS_API_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/api/?$")
+_LINKS_SNAP_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/snap/(\d+)/?$")
+_LINKS_EDIT_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/(\d+)/(edit|delete)/?$")
 
 
 def _kg_filter_params(y: str, m: str, d: str,
@@ -268,6 +273,14 @@ class Handler(SimpleHTTPRequestHandler):
                 minc=(qs.get("minc") or [""])[0],
             )
             return
+        mla = _LINKS_API_RE.match(parsed.path)
+        if mla:
+            self._handle_links_api(mla.group(1), parse_qs(parsed.query))
+            return
+        mls = _LINKS_SNAP_RE.match(parsed.path)
+        if mls:
+            self._handle_links_snap(mls.group(1), int(mls.group(2)))
+            return
         m = _ASK_GET_RE.match(self.path)
         if m:
             self._handle_ask_get(m.group(1), int(m.group(2)))
@@ -417,6 +430,109 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as e:
             log.exception("kg more lookup failed")
             self.send_error(500, f"lookup failed: {e}")
+
+    def _handle_links_api(self, token: str, qs: dict):
+        """Merged 🔖/📝/🧠 link list (bookmarks.search_all) — read-only
+        over notes.db/meta.db, so safe in this 200MB container."""
+        if not _TOKEN or not _eq(token, _TOKEN):
+            self.send_error(403, "forbidden")
+            return
+
+        def _q(k, d=""):
+            return (qs.get(k) or [d])[0]
+        src = _q("src", "all")
+        if src not in ("all", "bm", "note", "rag", "imp"):
+            src = "all"
+        try:
+            off = int(_q("offset", "0"))
+            lim = int(_q("limit", "100"))
+        except ValueError:
+            off, lim = 0, 100
+        try:
+            from ..store import bookmarks
+            res = bookmarks.search_all(
+                _q("q")[:200], src="bm" if src == "imp" else src,
+                kind=_q("kind")[:20], category=_q("cat")[:20],
+                important_only=(src == "imp"),
+                offset=off, limit=lim)
+        except Exception as e:
+            log.exception("links api failed")
+            self._send_json({"error": str(e)[:200]}, 500)
+            return
+        self._send_json(res)
+
+    def _handle_links_snap(self, token: str, link_id: int):
+        """Serve the VM copy of one saved link: text as UTF-8 plain text,
+        a PDF inline. The file name comes from the DB and is re-validated
+        by bookmarks.snap_path (digits + .md/.pdf only)."""
+        if not _TOKEN or not _eq(token, _TOKEN):
+            self.send_error(403, "forbidden")
+            return
+        try:
+            from ..store import bookmarks
+            row = bookmarks.get(link_id)
+            path = bookmarks.snap_path(row) if row else None
+            if not path or not path.is_file():
+                self.send_error(404, "no copy")
+                return
+            data = path.read_bytes()
+        except Exception as e:
+            log.exception("links snap failed")
+            self.send_error(500, f"read failed: {e}")
+            return
+        ctype = ("application/pdf" if path.suffix == ".pdf"
+                 else "text/plain; charset=utf-8")
+        self.send_response(200)
+        self.send_header("content-type", ctype)
+        self.send_header("content-disposition", "inline")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _handle_links_edit(self, token: str, link_id: int, action: str):
+        """POST /<token>/links/<id>/edit {tags?, memo?, important?} or
+        /delete — only ever touches bookmarks.db, never notes/RAG."""
+        if not _TOKEN or not _eq(token, _TOKEN):
+            self.send_error(403, "forbidden")
+            return
+        data = {}
+        try:
+            length = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            length = 0
+        if length > 20000:
+            self._send_json({"error": "과대 요청"}, 400)
+            return
+        if length > 0:
+            try:
+                data = json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "잘못된 요청"}, 400)
+                return
+        try:
+            from ..store import bookmarks
+            if action == "delete":
+                ok = bookmarks.delete(link_id)
+            else:
+                imp = data.get("important")
+
+                def _s(k):
+                    v = data.get(k)
+                    return v if isinstance(v, str) else None
+                ok = bookmarks.edit(
+                    link_id, title=_s("title"), category=_s("category"),
+                    memo=data.get("memo") if isinstance(data.get("memo"), str) else None,
+                    tags=data.get("tags") if isinstance(data.get("tags"), str) else None,
+                    important=None if imp is None else bool(imp))
+            log.info("links %s #%d → %s", action, link_id, ok)
+        except Exception as e:
+            log.exception("links edit failed")
+            self._send_json({"error": str(e)[:200]}, 500)
+            return
+        if not ok:
+            self._send_json({"error": "없는 링크"}, 404)
+            return
+        self._send_json({"ok": True})
 
     def _handle_ingest_post(self, token: str):
         """Park a one-click ingest from the browser extension. Token-gated
@@ -610,6 +726,11 @@ class Handler(SimpleHTTPRequestHandler):
         mwd = _WIKI_DELETE_RE.match(self.path)
         if mwd:
             self._delete_wiki_topic(mwd.group(1), unquote(mwd.group(2)))
+            return
+        mle = _LINKS_EDIT_RE.match(self.path)
+        if mle:
+            self._handle_links_edit(mle.group(1), int(mle.group(2)),
+                                    mle.group(3))
             return
         mk = _MARK_RE.match(self.path)
         if mk:

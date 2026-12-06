@@ -736,6 +736,27 @@ dedup. Never describe it as "moved to pending".
   kept per-topic to the newest 20 snapshots — 2026-08-09 — so history
   doesn't grow unbounded).
 
+## 🔖 Link archive (`src/links/`, `src/store/bookmarks.py`, 2026-12-06)
+
+Owner request: keep ORIGINAL links findable, incl. ones never learned.
+- The 🔖 channel **saves only — never learns** (no notes, no RAG, no LLM
+  call; ₩0). Don't route it into `_ingest_message` or the notes pipeline.
+- Copies (owner chose 나+다): archive.org Save Page Now + a VM copy in
+  `data/bookmarks/<id>.md|.pdf`. The VM copy uses `load_url(free_only=True)`
+  / `load_youtube(free_only=True)` — those flags exist to skip Gemini
+  (PDF OCR, YouTube transcription) and the OpenDART cap. Don't drop them.
+- Binding: `/links_bind` posted in the channel → owner confirms in DM →
+  `data/bookmarks_channel.json`. `.env LINKS_CHANNEL_ID` overrides.
+- `/links` and the dashboard 🔖 Links page merge 🔖 + notes + RAG URLs
+  (read-only on notes.db/meta.db, dedup by `url_key`). The page is a shell
+  fed by the server's `/links/api` — RAG URLs are too many to embed.
+- Retry job `bookmark_copy_retry` (30 min, ≤3 attempts) only edits the
+  original channel reply; it never sends a new message.
+- Categories = the notes buckets + 미분류 (`bookmarks.CATEGORIES`). A
+  plain link (no #) lands in 미분류; a #tag naming a category files it.
+  The owner sorts and retitles on the dashboard — no LLM classifier/titler
+  (owner, 2026-12-06: saving must stay ₩0).
+
 ## Study notes (`src/notes/`, 체화 channel)
 
 Separate subsystem from the main RAG archive/wiki — own vault
