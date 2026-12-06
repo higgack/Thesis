@@ -545,6 +545,12 @@ def _stamp_heartbeat() -> None:
 # Those two failure classes need opposite fixes, and until now nothing
 # could tell them apart after the fact.
 _LOOP_BEAT_MONO = 0.0
+# Set when the boot-time kg.db sweeps finish (or fail). The startup smoke
+# test waits on it: at 180s it used to run while the ~200s full-scan
+# sweeps held the GIL, and every deploy reported a bogus "검색 111s"
+# (live 2026-12-06: purge 112.8s + entities 71.4s + relations 17.5s).
+import threading as _threading
+_KG_BOOT_DONE = _threading.Event()
 _LOOP_BEAT_INTERVAL_SEC = 2      # _loop_beat() task, NOT the 60s job
 # 120 → 25 (2026-09-09). The old value was forced by the beat: it came
 # from the 60s heartbeat job, so `lag` reached 60s on a healthy bot and
@@ -600,6 +606,16 @@ async def _startup_smoke(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     result. Pass and fail both reported — after every deploy the user
     gets one line confirming the live query+embed path actually works,
     not just that the container booted."""
+    # Wait for the boot KG sweeps (CPU/GIL-heavy) so the timed query
+    # measures steady state, not boot contention. Capped at 15 min — a
+    # hung sweep must not silence the smoke test.
+    waited = 0
+    while not _KG_BOOT_DONE.is_set() and waited < 900:
+        await asyncio.sleep(5)
+        waited += 5
+    if waited:
+        log.info("startup smoke: waited %ds for kg boot sweeps (done=%s)",
+                 waited, _KG_BOOT_DONE.is_set())
     try:
         from . import smoke
         ok, msg = await smoke.run_smoke()
@@ -15908,6 +15924,7 @@ def main():
                 # NOT log.debug — a silent failure here is exactly how the
                 # stoplist/alias changes went missing.
                 log.exception("kg %s failed", label)
+        _KG_BOOT_DONE.set()
     _fts_th.Thread(target=_kg_boot_maintenance, daemon=True).start()
 
     # Loop-stall stack dumper — see the _LOOP_BEAT_MONO block up top.

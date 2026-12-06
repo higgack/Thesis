@@ -61,6 +61,7 @@ async def run_smoke() -> tuple[bool, str]:
         return False, f"❌ 스모크 실패 (임베딩): {type(e).__name__}: {e}"
 
     if query_sec > SLOW_QUERY_SEC:
+        log.warning("smoke: slow query %.1fs hits=%d", query_sec, len(hits))
         return False, (
             f"⚠️ 스모크 경고: 검색 {query_sec:.0f}s (느림 — 이벤트 루프 "
             f"블록 의심). hits={len(hits)}"
