@@ -100,6 +100,27 @@ background:var(--panel);border:1px solid var(--border);color:var(--text)}
 .more{display:block;margin:14px auto;padding:9px 22px;border-radius:8px;
 border:0;background:var(--primary);color:#fff;font-weight:600;cursor:pointer}
 .empty{color:var(--muted);text-align:center;padding:30px}
+/* 월/일 접기 섹션 — 학습노트(notes_render)와 같은 모양 (owner 2026-12-06). */
+.m-sec,.d-sec{margin:0 0 6px}
+.m-sec>summary,.d-sec>summary{cursor:pointer;list-style:none;display:flex;
+align-items:center;gap:8px;border-radius:8px;user-select:none}
+.m-sec>summary::-webkit-details-marker,
+.d-sec>summary::-webkit-details-marker{display:none}
+.m-sec>summary::before,.d-sec>summary::before{content:'▸';
+color:var(--muted);font-size:11px;transition:transform .15s}
+.m-sec[open]>summary::before,.d-sec[open]>summary::before{transform:rotate(90deg)}
+.m-sec>summary{background:var(--panel-alt);border:1px solid var(--border);
+padding:9px 12px;font-weight:700;font-size:14px;color:var(--heading)}
+.m-sec>summary:hover{border-color:var(--accent)}
+.d-sec>summary{padding:6px 10px;font-size:12.5px;color:var(--muted);
+font-weight:600}
+.d-sec>summary:hover{color:var(--accent)}
+.m-body{padding:8px 0 2px 10px}
+.d-body{padding:2px 0 6px}
+.g-count{margin-left:auto;font-size:11px;color:var(--muted);
+background:var(--panel);border:1px solid var(--border);border-radius:999px;
+padding:1px 8px;font-weight:600}
+.m-sec.g-empty,.d-sec.g-empty{display:none}
 """
 
 _JS = r"""
@@ -151,7 +172,7 @@ function row(it){
     sel.onchange = function(){
       post(bm.id + '/edit', {category: sel.value}).then(function(){
         it.category = sel.value;
-        if (st.cat && st.cat !== sel.value) d.remove();
+        if (st.cat && st.cat !== sel.value) { d.remove(); recount(); }
         refreshCats();
       }).catch(function(e){ alert('실패: ' + e.message); });
     };
@@ -245,7 +266,7 @@ function row(it){
     var del = el('button', 'act del', '🗑');
     del.onclick = function(){
       if (!confirm('보관함에서 지울까? (학습노트·RAG 쪽은 그대로)')) return;
-      post(bm.id + '/delete').then(function(){ d.remove(); })
+      post(bm.id + '/delete').then(function(){ d.remove(); recount(); })
         .catch(function(e){ alert('실패: ' + e.message); });
     };
     acts.appendChild(del);
@@ -282,8 +303,50 @@ function drawBulk(){
   bulk.appendChild(clr);
 }
 
+// ---- 월 → 일 접기 (학습노트와 같은 모양, owner 2026-12-06) ----
+// 서버가 올린 순서(최신 먼저)로 내려주므로, 행이 오는 대로 그 달·그 날
+// 섹션을 만들어 붙이면 '더 보기'로 이어 받은 행도 제자리에 들어간다.
+// 처음엔 가장 최근 날짜(와 그 달)만 펼친다. 건수는 불러온 행 기준.
+var groups = {}, newestDay = null;
+function sec(cls, label){
+  var s = el('details', cls);
+  var sm = el('summary', null, label);
+  var c = el('span', 'g-count'); sm.appendChild(c); s.appendChild(sm);
+  var b = el('div', cls === 'm-sec' ? 'm-body' : 'd-body'); s.appendChild(b);
+  return {sec: s, cnt: c, body: b, days: {}};
+}
+function slot(date){
+  var day = (date || '').slice(0, 10), mon = day.slice(0, 7);
+  if (newestDay === null) newestDay = day;
+  var m = groups[mon];
+  if (!m) {
+    m = groups[mon] = sec('m-sec', '📅 ' + (mon || '(날짜 없음)'));
+    if (day === newestDay) m.sec.open = true;
+    list.appendChild(m.sec);
+  }
+  var g = m.days[day];
+  if (!g) {
+    g = m.days[day] = sec('d-sec', day || '(날짜 없음)');
+    if (day === newestDay) g.sec.open = true;
+    m.body.appendChild(g.sec);
+  }
+  return g.body;
+}
+function recount(){
+  Object.keys(groups).forEach(function(mk){
+    var m = groups[mk], mn = 0;
+    Object.keys(m.days).forEach(function(dk){
+      var g = m.days[dk], n = g.body.querySelectorAll('.row').length;
+      g.cnt.textContent = n + '건'; g.sec.classList.toggle('g-empty', !n);
+      mn += n;
+    });
+    m.cnt.textContent = mn + '건'; m.sec.classList.toggle('g-empty', !mn);
+  });
+}
+
 function load(reset){
-  if (reset) { st.offset = 0; list.innerHTML = ''; picked = {}; drawBulk(); }
+  if (reset) { st.offset = 0; list.innerHTML = ''; picked = {}; drawBulk();
+               groups = {}; newestDay = null; }
   var my = ++seq;
   var u = API + 'api?q=' + encodeURIComponent(st.q) + '&src=' + st.src +
           '&kind=' + st.kind + '&cat=' + encodeURIComponent(st.cat) + '&offset=' + st.offset + '&limit=100';
@@ -294,7 +357,8 @@ function load(reset){
     if (reset && !j.items.length)
       list.appendChild(el('div', 'empty', '매칭되는 링크가 없어요.'));
     if (j.cats) { CATS = j.cats; drawCats(); }
-    j.items.forEach(function(it){ list.appendChild(row(it)); });
+    j.items.forEach(function(it){ slot(it.date).appendChild(row(it)); });
+    recount();
     st.offset += j.items.length; st.total = j.total;
     var c = j.counts;
     cnt.textContent = j.total.toLocaleString() +

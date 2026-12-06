@@ -785,6 +785,9 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   time (`_posted_at(msg)`), not handling time, and lists sort
   `created DESC, msg_id DESC`. A batch held during a restart is handled
   concurrently in the same second and would otherwise scramble.
+  The dashboard groups rows into 월 → 일 `<details>` (same CSS as the
+  notes page; newest day open), built client-side as `/links/api` pages
+  arrive, so 더 보기 rows land in their own day.
 - Nothing enters the 🔖 archive automatically — only what the owner posts
   to its channel. A notes-failure auto-stash existed briefly and was
   removed the same day (owner: it doesn't fit the channel's purpose).
