@@ -3,7 +3,9 @@
 Single source of truth for any AI coding agent here — Claude Code,
 GitHub Copilot, anything else. `CLAUDE.md` and
 `.github/copilot-instructions.md` point to this file (the latter also
-carries a short core-rules summary — see `## Branch / push policy`);
+carries a short core-rules summary — see `## Branch / push policy`;
+`.agents/rules/project-rules.md`, for Google Antigravity, does the same
+and must stay in sync with the gate/branch rules here, 2026-12-06);
 `AGENT_GUIDE.md` holds the Korean communication-style rules and stays a
 separate file — **READ IT TOO, every session, not only when auditing.**
 `CLAUDE.md` imports it and `.github/copilot-instructions.md` points at
