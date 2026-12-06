@@ -154,8 +154,11 @@ async def process(link_id: int) -> dict | None:
             except Exception:
                 log.exception("bookmark snapshot crashed for #%s", link_id)
                 sf = {"snap_state": "fail"}
-            if sf.get("title") and row.get("title"):
-                sf.pop("title")          # keep the title already shown
+            # Keep the title already shown (it may be the owner's own
+            # edit) unless it is only a site's generic shell title.
+            if sf.get("title") and not bookmarks.is_generic_title(
+                    row.get("title") or ""):
+                sf.pop("title")
             fields.update(sf)
         if "fail" in (fields.get("archive_state"), fields.get("snap_state")):
             fields["attempts"] = int(row.get("attempts") or 0) + 1

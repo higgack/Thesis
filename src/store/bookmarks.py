@@ -234,6 +234,23 @@ KIND_LABELS = {
 _IMG_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".bmp"}
 
 
+# Titles a page returns before its JavaScript runs (or from a bot wall)
+# — the site's generic shell, not the page. A Notion page served without
+# JS is "Notion | Where teams and agents work together" for EVERY page
+# (seen 2026-12-06); the text copy then finds the real one.
+_GENERIC_TITLE_RE = re.compile(
+    r"^\s*(notion|evernote|youtube|x|twitter|instagram|facebook|linkedin|"
+    r"medium|substack|naver blog|네이버 블로그)\s*([|·:\-–—].*)?$"
+    r"|^\s*(just a moment|attention required|access denied|loading|"
+    r"please wait|redirecting|로그인|sign in)\b",
+    re.I)
+
+
+def is_generic_title(title: str) -> bool:
+    t = (title or "").strip()
+    return not t or bool(_GENERIC_TITLE_RE.search(t))
+
+
 def file_kind(name: str) -> str:
     ext = Path(name or "").suffix.lower()
     if ext == ".pdf":

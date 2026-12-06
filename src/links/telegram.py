@@ -356,7 +356,9 @@ async def handle_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 pv = await loaders.fetch_link_preview(u)
             except Exception:
                 pv = {}
-            if pv.get("title"):
+            # A generic shell title ("Notion | Where teams…") is not kept:
+            # the text copy fills the real one a minute later.
+            if pv.get("title") and not bookmarks.is_generic_title(pv["title"]):
                 await asyncio.to_thread(bookmarks.set_fields, row["id"],
                                         title=pv["title"])
                 row["title"] = pv["title"]
