@@ -752,8 +752,13 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   was also sent to notes/RAG gets 📝/🧠 via `_learned_map()` (read-only on
   notes.db/meta.db, keyed by `url_key` / "file:<name>", cached by row
   count + newest timestamp). The page is a shell fed by `/links/api`.
-- Retry job `bookmark_copy_retry` (30 min, ≤3 attempts) only edits the
-  original channel reply; it never sends a new message.
+- Confirmation = one owner-DM message per post (「🔖 링크 보관함에 보관
+  완료」, shaped like the 학습 노트 one; owner 2026-12-06), edited when the
+  copies finish. `reply_chat` says where a row's message lives — '' on
+  older rows means the channel reply. Never edit by reply_id alone: DM
+  and channel message ids are separate sequences.
+- Retry job `bookmark_copy_retry` (30 min, ≤3 attempts) only edits that
+  message; it never sends a new one.
 - Categories are the OWNER's own (`cats` table; dashboard ＋/rename/delete,
   delete moves links to 미분류). Nothing preset — the owner removed the
   notes buckets on 2026-12-06 and does not use #tags. A link lands in

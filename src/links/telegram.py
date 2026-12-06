@@ -1,8 +1,8 @@
 """Telegram side of the 🔖 link archive.
 
-  • A post in the bound 🔖 channel → each URL saved (₩0, no learning),
-    one reply listing them, then that reply is edited once the free
-    background copies (archive.org + VM text) are done.
+  • A post in the bound 🔖 channel → each URL / file saved (₩0, no
+    learning), one confirmation in the OWNER's DM listing them, edited
+    once the free background copies (archive.org + VM text) are done.
   • Binding: the owner creates a channel, adds the bot as admin and
     posts /links_bind there. The bot then asks the OWNER in a private
     chat to confirm — a channel post carries no sender, so the private
@@ -43,6 +43,8 @@ _LINKS_GUIDE_TEXT = """🔖 <b>링크 보관함 사용법</b>
 (.env 수정 필요 없음)
 
 <b>3. 올리는 법</b> (보관함 채널)
+올리면 봇 <b>개인 대화창</b>에 「🔖 링크 보관함에 보관 완료」 메시지가 온다
+(제목 · 카테고리 · 사본 상태 · 대시보드 바로가기). 채널에는 답장을 달지 않는다.
 • <b>링크</b>: 그냥 붙여넣기. 여러 개도 한 번에.
 • <b>파일</b>: PDF·워드·PPT·엑셀·한글·사진·영상·음성을 그냥 올리기.
 • 같이 적은 글은 <b>메모</b>로 저장(선택). 태그·형식 필요 없음.
@@ -52,7 +54,7 @@ _LINKS_GUIDE_TEXT = """🔖 <b>링크 보관함 사용법</b>
 <b>4. 무엇이 보관되나</b>
 • 링크 → 🗄 archive.org 사본(원문이 지워져도 열림) + 📄 VM 본문 사본
   (PDF 링크는 파일 그대로, 유튜브는 자막이 있을 때만). 실패하면 30분마다
-  최대 3번 다시 시도하고 채널 답장에 결과를 고쳐 적는다.
+  최대 3번 다시 시도하고 결과를 완료 메시지에 고쳐 적는다.
 • 파일 → 이 채널의 <b>텔레그램 글 자체가 원본</b>(크기 제한 없음, VM에는 안
   받음 → 비용 0). 대시보드에서 파일을 누르면 텔레그램의 그 글로 바로 열린다.
   그래서 <b>채널의 글을 지우면 원본도 사라진다</b> — 보관함 글은 지우지 말 것.
@@ -231,27 +233,85 @@ def _status_line(row: dict) -> str:
     return line
 
 
-async def _finish(ids: list[int], chat_id, reply_id: int, bot) -> None:
-    """Background: make the copies, then edit the channel reply once."""
+async def _finish(ids: list[int], reply_chat, reply_id: int, bot) -> None:
+    """Background: make the copies, then edit the confirmation message
+    once. reply_chat = where that message lives (owner DM; the channel
+    for rows saved before 2026-12-06)."""
     for lid in ids:
         try:
             await archive.process(lid)
         except Exception:
             log.exception("bookmark process failed for #%s", lid)
-    if not reply_id:
+    if not reply_id or not reply_chat:
         return
-    # The reply may list several links (one post, many URLs) — redraw
+    # One message may list several links (one post, many URLs) — redraw
     # all of them, not just the ones processed now.
-    rows = await asyncio.to_thread(bookmarks.by_reply, str(chat_id), reply_id)
+    rows = await asyncio.to_thread(bookmarks.by_reply, str(reply_chat),
+                                   reply_id)
     if not rows:
         return
+    is_dm = str(reply_chat) == str(config.TELEGRAM_OWNER_ID)
     try:
         await bot.edit_message_text(
-            chat_id=chat_id, message_id=reply_id,
-            text="\n".join(_status_line(r) for r in rows),
+            chat_id=reply_chat, message_id=reply_id,
+            text=_dm_text(rows) if is_dm else
+            "\n".join(_status_line(r) for r in rows),
             parse_mode="HTML", disable_web_page_preview=True)
     except Exception as e:
         log.info("bookmark reply edit failed: %s", str(e)[:160])
+
+
+def _item_link(row: dict) -> str:
+    """Dashboard Links page pre-searched for this item."""
+    base = _dash_base()
+    if not base:
+        return ""
+    from urllib.parse import quote
+    is_file = (row.get("url_key") or "").startswith("tgfile:")
+    q = (row.get("file_name") or row.get("title") or "") if is_file \
+        else row.get("url") or ""
+    return f"{base}/links/?q={quote(q[:300])}"
+
+
+def _dm_text(rows: list[tuple] | list[dict]) -> str:
+    """The owner-DM confirmation, shaped like the 학습 노트 one:
+    title line per item + its status + a dashboard link."""
+    rs = [r[0] if isinstance(r, tuple) else r for r in rows]
+    olds = {r[0]["id"] for r in rows
+            if isinstance(r, tuple) and not r[1]}
+    lines = ["🔖 <b>링크 보관함에 보관 완료</b>"]
+    for r in rs:
+        is_file = (r.get("url_key") or "").startswith("tgfile:")
+        title = r.get("title") or (r.get("file_name") if is_file
+                                   else r.get("url")) or ""
+        lines.append(f"• <b>{_esc(title[:120])}</b>")
+        bits = [f"📂 {_esc(r.get('category') or bookmarks.UNCAT)}"]
+        if is_file:
+            size = int(r.get("file_size") or 0)
+            bits.append("📎 파일" + (f" {size / 1048576:.1f}MB" if size else ""))
+            if r.get("tg_link"):
+                bits.append(f"<a href=\"{_esc(r['tg_link'])}\">✈ 원본 글</a>")
+        else:
+            a_, s_ = r.get("archive_state"), r.get("snap_state")
+            if a_ == "pending" or s_ == "pending":
+                bits.append("⏳ 원본 사본 만드는 중")
+            else:
+                if a_ == "ok" and r.get("archive_url"):
+                    bits.append(f"<a href=\"{_esc(r['archive_url'])}\">"
+                                "🗄 archive.org</a>")
+                elif a_ == "fail":
+                    bits.append("🗄 사본 실패")
+                if s_ == "ok":
+                    bits.append(f"📄 본문 {int(r.get('snap_len') or 0):,}자")
+                elif s_ == "fail":
+                    bits.append("📄 본문 없음")
+        if r["id"] in olds:
+            bits.append("♻️ 이미 있던 것(메모만 합침)")
+        lines.append("  " + " · ".join(bits))
+        link = _item_link(r)
+        if link:
+            lines.append(f"  🔗 {_esc(link)}")
+    return "\n".join(lines)
 
 
 async def handle_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -273,8 +333,13 @@ async def handle_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     att = _attachment(msg)
     if not urls and not att:
         if text.strip() and not cmd.startswith("/"):
-            await msg.reply_text("🔖 링크나 파일이 없어서 저장하지 않았어 "
-                                 "(이 채널은 원본 보관 전용).")
+            try:
+                await ctx.bot.send_message(
+                    chat_id=config.TELEGRAM_OWNER_ID,
+                    text="🔖 링크나 파일이 없는 글이라 보관하지 않았어 "
+                         "(링크 보관함 채널은 원본 보관 전용).")
+            except Exception:
+                log.exception("bookmark empty-post DM failed")
         return
     urls = urls[:_MAX_URLS]
     tg = _tg_link(msg)
@@ -298,22 +363,25 @@ async def handle_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if row["archive_state"] != "ok" or row["snap_state"] != "ok":
             todo.append(row["id"])
         rows.append((row, created))
-    lines = [(_status_line(r) if c else
-              _status_line(r) + "\n   ♻️ 이미 보관된 것 — 메모만 합쳤어")
-             for r, c in rows]
+    log.info("🔖 saved %d item(s) from msg=%s: %s", len(rows),
+             msg.message_id, [r["id"] for r, _c in rows])
+    # Confirmation goes to the owner's DM like the 학습 노트 one (owner,
+    # 2026-12-06) — the channel itself stays a clean list of originals.
+    owner = config.TELEGRAM_OWNER_ID
     try:
-        reply = await msg.reply_text("\n".join(lines), parse_mode="HTML",
-                                     disable_web_page_preview=True)
-        reply_id = reply.message_id
+        sent = await ctx.bot.send_message(
+            chat_id=owner, text=_dm_text(rows), parse_mode="HTML",
+            disable_web_page_preview=True)
+        reply_id = sent.message_id
     except Exception:
-        log.exception("bookmark reply failed")
+        log.exception("bookmark DM confirmation failed")
         reply_id = 0
-    for r, _c in rows:
-        if reply_id:
+    if reply_id:
+        for r, _c in rows:
             await asyncio.to_thread(bookmarks.set_fields, r["id"],
-                                    reply_id=reply_id)
+                                    reply_id=reply_id, reply_chat=str(owner))
     if todo:
-        _spawn(_finish(todo, msg.chat.id, reply_id, ctx.bot))
+        _spawn(_finish(todo, owner, reply_id, ctx.bot))
 
 
 async def maybe_handle_channel_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -321,6 +389,8 @@ async def maybe_handle_channel_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> bool
     cid = str(msg.chat.id)
     bound = await asyncio.to_thread(bookmarks.bound_channel)
     if bound and cid == bound:
+        log.info("🔖 archive post msg=%s text=%d chars", msg.message_id,
+                 len(msg.text or msg.caption or ""))
         await handle_post(msg, ctx)
         return True
     text = (msg.text or "").strip()
@@ -468,14 +538,15 @@ async def cmd_links(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def _retry_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Every 30 min (and once after boot): finish copies left 'pending'
     by a restart or 'fail' by a flaky archive.org. Silent — it only
-    edits the original channel reply, never sends a new message."""
+    edits the original confirmation, never sends a new message."""
     try:
         rows = await asyncio.to_thread(bookmarks.needs_work, 10)
     except Exception:
         log.exception("bookmark retry query failed")
         return
     for row in rows:
-        await _finish([row["id"]], row.get("chat_id") or "",
+        await _finish([row["id"]],
+                      row.get("reply_chat") or row.get("chat_id") or "",
                       int(row.get("reply_id") or 0), ctx.bot)
 
 

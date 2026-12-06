@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS links (
   chat_id TEXT DEFAULT '',
   msg_id INTEGER DEFAULT 0,
   reply_id INTEGER DEFAULT 0,
+  reply_chat TEXT DEFAULT '',
   file_name TEXT DEFAULT '',
   file_size INTEGER DEFAULT 0,
   tg_link TEXT DEFAULT ''
@@ -117,7 +118,8 @@ def _conn():
             if "category" not in cols:
                 c.execute("ALTER TABLE links ADD COLUMN category TEXT "
                           "DEFAULT '미분류'")
-            for col, ddl in (("file_name", "TEXT DEFAULT ''"),
+            for col, ddl in (("reply_chat", "TEXT DEFAULT ''"),
+                             ("file_name", "TEXT DEFAULT ''"),
                              ("file_size", "INTEGER DEFAULT 0"),
                              ("tg_link", "TEXT DEFAULT ''")):
                 if col not in cols:
@@ -345,7 +347,7 @@ def set_fields(link_id: int, **fields) -> None:
     allowed = {"title", "tags", "memo", "important", "category", "archive_url",
                "tg_link",
                "archive_state", "snap_file", "snap_len", "snap_state",
-               "attempts", "reply_id", "kind"}
+               "attempts", "reply_id", "reply_chat", "kind"}
     cols = [k for k in fields if k in allowed]
     if not cols:
         return
@@ -450,12 +452,16 @@ def needs_work(limit: int = 20) -> list[dict]:
         return [dict(r) for r in rows]
 
 
-def by_reply(chat_id: str, reply_id: int) -> list[dict]:
-    """Links listed in one bot reply (one post can carry several URLs)."""
+def by_reply(reply_chat: str, reply_id: int) -> list[dict]:
+    """Links listed in one bot message (one post can carry several URLs).
+    reply_chat is where that message lives: the owner's DM since
+    2026-12-06; '' on older rows, whose reply sat in the channel itself
+    (chat_id)."""
     with _conn() as c:
         return [dict(r) for r in c.execute(
-            "SELECT * FROM links WHERE chat_id=? AND reply_id=? ORDER BY id",
-            (str(chat_id), int(reply_id)))]
+            "SELECT * FROM links WHERE reply_id=? AND "
+            "(reply_chat=? OR (reply_chat='' AND chat_id=?)) ORDER BY id",
+            (int(reply_id), str(reply_chat), str(reply_chat)))]
 
 
 def recent(limit: int = 15) -> list[dict]:
