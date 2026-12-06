@@ -15,6 +15,7 @@ invent a colour; preflight section 7 ratchets that).
 from __future__ import annotations
 
 import html as _html
+import json
 import logging
 import os
 from pathlib import Path
@@ -452,3 +453,118 @@ def render_links(token: str) -> bool:
     tmp.write_text(html, encoding="utf-8")
     os.replace(tmp, idx)
     return True
+
+
+# ---------------------------------------------------------------------------
+# 📄 본문 보관본 — a readable page for one saved link's text copy
+# (owner request 2026-12-06: the raw text/plain view was hard to read).
+# Served live by server.py (`/<token>/links/snap/<id>`); `?raw=1` keeps the
+# plain-text view. The text is EXTERNAL web content, so the client renders
+# it with marked and then DOMPurify before it touches the DOM — this page
+# shares an origin with the dashboard's edit/delete endpoints.
+
+_SNAP_CSS = _widgets.DESIGN_TOKENS_CSS + """
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.75 'Inter',-apple-system,BlinkMacSystemFont,"Segoe UI",
+"Apple SD Gothic Neo","Noto Sans KR",sans-serif;background:var(--bg);
+color:var(--text);-webkit-font-smoothing:antialiased}
+main{max-width:760px;margin:0 auto;padding:28px 16px 80px}
+a{color:var(--accent)}
+.meta{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+padding:16px 18px;margin-bottom:22px;box-shadow:var(--shadow)}
+.meta h1{font-size:21px;line-height:1.4;margin:0 0 8px;color:var(--heading);
+word-break:break-word}
+.meta .src{font-size:12.5px;color:var(--muted);word-break:break-all}
+.meta .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.act{font-size:12.5px;padding:4px 11px;border-radius:12px;text-decoration:none;
+background:var(--panel-alt);border:1px solid var(--border);color:var(--text)}
+.note{font-size:12.5px;color:var(--muted);margin-top:10px}
+article{word-break:break-word}
+article h1,article h2,article h3,article h4{color:var(--heading);line-height:1.4;
+margin:1.6em 0 .6em}
+article p{margin:.8em 0}
+article img{max-width:100%;height:auto;border-radius:8px;display:block;
+margin:12px 0;border:1px solid var(--border-soft)}
+article table{border-collapse:collapse;display:block;overflow-x:auto;margin:12px 0}
+article th,article td{border:1px solid var(--border);padding:6px 10px;
+font-size:14px}
+article pre{background:var(--panel-alt);padding:12px;border-radius:8px;
+overflow-x:auto;font-size:13px}
+article code{background:var(--panel-alt);padding:1px 5px;border-radius:4px;
+font-size:.92em}
+article blockquote{border-left:3px solid var(--border);margin:1em 0;
+padding:2px 14px;color:var(--muted)}
+.img-missing{font-size:12px;color:var(--muted);border:1px dashed var(--border);
+border-radius:8px;padding:8px 10px;margin:10px 0}
+"""
+
+_SNAP_JS = r"""
+(function(){
+  var body = JSON.parse(document.getElementById('md').textContent);
+  var out = document.getElementById('article');
+  if (!window.marked || !window.DOMPurify) {
+    out.textContent = body;               // libraries blocked → plain text
+    out.style.whiteSpace = 'pre-wrap';
+    return;
+  }
+  var html = window.marked.parse(body, {gfm: true, breaks: true});
+  out.innerHTML = window.DOMPurify.sanitize(html, {
+    FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe'],
+    FORBID_ATTR: ['style']});
+  out.querySelectorAll('a').forEach(function(a){
+    a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+  // Saved image links often expire (Notion signs them). Show a small
+  // note instead of a broken-image icon.
+  out.querySelectorAll('img').forEach(function(img){
+    img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
+    img.addEventListener('error', function(){
+      var d = document.createElement('div');
+      d.className = 'img-missing';
+      d.textContent = '🖼 이미지를 불러올 수 없음 (원본에서 만료됐을 수 있음)';
+      img.replaceWith(d);
+    });
+  });
+})();
+"""
+
+
+def snap_page(row: dict, text: str, token: str) -> str:
+    """HTML for one text copy. The copy starts with the header archive.py
+    writes ("# title / 원문: / 보관: / ---"); that header is replaced by
+    the meta card built from the DB row, so only the body is rendered."""
+    body = text
+    if "\n---\n" in text[:2000]:
+        body = text.split("\n---\n", 1)[1]
+    title = row.get("title") or row.get("url") or "본문 보관본"
+    url = row.get("url") or ""
+    saved = (row.get("created") or "")[:16].replace("T", " ")
+    acts = []
+    if url.startswith(("http://", "https://")):
+        acts.append(f"<a class='act' href='{_esc(url)}' target='_blank' "
+                    "rel='noopener noreferrer'>↗ 원문</a>")
+    au = row.get("archive_url") or ""
+    if au.startswith("https://"):
+        acts.append(f"<a class='act' href='{_esc(au)}' target='_blank' "
+                    "rel='noopener noreferrer'>🗄 archive.org</a>")
+    acts.append(f"<a class='act' href='/{_esc(token)}/links/'>🔖 Links</a>")
+    acts.append("<a class='act' href='?raw=1'>글자 그대로 보기</a>")
+    payload = json.dumps(body, ensure_ascii=False).replace("</", "<\\/")
+    return (
+        "<!DOCTYPE html><html lang='ko'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>📄 {_esc(title[:80])}</title><style>{_SNAP_CSS}</style>"
+        f"<script>{_THEME_JS}</script>"
+        "<script src='https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js'>"
+        "</script>"
+        "<script src='https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/"
+        "purify.min.js'></script></head><body><main>"
+        f"<div class='meta'><h1>{_esc(title)}</h1>"
+        f"<div class='src'>{_esc(url)}</div>"
+        f"<div class='src'>📄 본문 보관본 · 보관 {_esc(saved)}</div>"
+        f"<div class='acts'>{''.join(acts)}</div>"
+        "<div class='note'>봇이 페이지에서 읽어 둔 글자 사본이야. 표·차트가 "
+        "이미지인 페이지는 그림이 빠지거나 만료될 수 있어.</div></div>"
+        "<article id='article'>불러오는 중…</article>"
+        f"<script type='application/json' id='md'>{payload}</script>"
+        f"<script>{_SNAP_JS}</script></main></body></html>"
+    )

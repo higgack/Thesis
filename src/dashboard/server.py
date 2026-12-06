@@ -281,7 +281,8 @@ class Handler(SimpleHTTPRequestHandler):
             return
         mls = _LINKS_SNAP_RE.match(parsed.path)
         if mls:
-            self._handle_links_snap(mls.group(1), int(mls.group(2)))
+            raw = (parse_qs(parsed.query).get("raw") or [""])[0] == "1"
+            self._handle_links_snap(mls.group(1), int(mls.group(2)), raw=raw)
             return
         mll = _LINKS_LEARNED_RE.match(parsed.path)
         if mll:
@@ -468,7 +469,7 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(res)
 
-    def _handle_links_snap(self, token: str, link_id: int):
+    def _handle_links_snap(self, token: str, link_id: int, raw: bool = False):
         """Serve the VM copy of one saved link: text as UTF-8 plain text,
         a PDF inline. The file name comes from the DB and is re-validated
         by bookmarks.snap_path (digits + .md/.pdf only)."""
@@ -488,7 +489,24 @@ class Handler(SimpleHTTPRequestHandler):
             return
         name = (row.get("file_name") or "") or path.name
         if path.suffix == ".md" and not row.get("file_name"):
-            self._send_file(path, name, "text/plain; charset=utf-8")
+            if raw:
+                self._send_file(path, name, "text/plain; charset=utf-8")
+                return
+            # Readable page (2026-12-06); ?raw=1 keeps the plain text.
+            try:
+                from .links_render import snap_page
+                body = snap_page(row, path.read_text(encoding="utf-8",
+                                                     errors="replace"),
+                                 token).encode("utf-8")
+            except Exception:
+                log.exception("links snap page render failed — plain text")
+                self._send_file(path, name, "text/plain; charset=utf-8")
+                return
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self._send_file(path, name)
 
