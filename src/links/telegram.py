@@ -17,6 +17,7 @@ import asyncio
 import html as _html
 import logging
 import os
+from datetime import timezone
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
@@ -175,6 +176,18 @@ def _attachment(msg) -> dict | None:
     return None
 
 
+def _posted_at(msg) -> str:
+    """When the owner posted it (KST ISO), not when the bot got to it: a
+    batch that waited out a restart is all handled in the same second,
+    in whatever order, and the list must still read in post order."""
+    d = getattr(msg, "date", None)
+    if d is None:
+        return ""
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.astimezone(bookmarks._KST).isoformat(timespec="seconds")
+
+
 async def _save_attachment(att: dict, memo: str, msg, tg: str, ctx):
     """Record a file posted to the 🔖 channel. The file itself is NOT
     copied to the VM (owner, 2026-12-06): the Telegram post is the
@@ -184,7 +197,7 @@ async def _save_attachment(att: dict, memo: str, msg, tg: str, ctx):
     row, created = await asyncio.to_thread(
         bookmarks.add_file, att["uid"], att["name"], size=att["size"],
         memo=memo, chat_id=str(msg.chat.id), msg_id=msg.message_id,
-        tg_link=tg)
+        tg_link=tg, created=_posted_at(msg))
     if row["snap_state"] == "pending":
         await asyncio.to_thread(bookmarks.set_fields, row["id"],
                                 snap_state="none")
@@ -350,7 +363,8 @@ async def handle_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     for u in urls:
         row, created = await asyncio.to_thread(
             bookmarks.add, u, tags=tags, memo=memo,
-            chat_id=str(msg.chat.id), msg_id=msg.message_id, tg_link=tg)
+            chat_id=str(msg.chat.id), msg_id=msg.message_id, tg_link=tg,
+            created=_posted_at(msg))
         if created:
             try:
                 pv = await loaders.fetch_link_preview(u)

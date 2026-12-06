@@ -323,8 +323,9 @@ def _merge_tags(old: str, new: list[str]) -> str:
 
 def add(url: str, *, tags: list[str] | None = None, memo: str = "",
         title: str = "", chat_id: str = "", msg_id: int = 0,
-        tg_link: str = "") -> tuple[dict, bool]:
+        tg_link: str = "", created: str = "") -> tuple[dict, bool]:
     """Insert, or merge tags/memo into the existing row for the same page.
+    `created` = when the owner posted it (KST ISO); defaults to now.
     Returns (row, created)."""
     key = url_key(url)
     with _conn() as c:
@@ -347,7 +348,8 @@ def add(url: str, *, tags: list[str] | None = None, memo: str = "",
             "category, created, chat_id, msg_id, tg_link) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (url, key, title[:300], kind_of(url), _merge_tags("", tags or []),
-             memo, cat, _now(), str(chat_id or ""), int(msg_id or 0),
+             memo, cat, created or _now(), str(chat_id or ""),
+             int(msg_id or 0),
              tg_link))
         row = c.execute("SELECT * FROM links WHERE id=?",
                         (cur.lastrowid,)).fetchone()
@@ -426,7 +428,7 @@ def snap_path(row: dict) -> Path | None:
 
 def add_file(file_uid: str, file_name: str, *, size: int = 0,
              memo: str = "", chat_id: str = "", msg_id: int = 0,
-             tg_link: str = "") -> tuple[dict, bool]:
+             tg_link: str = "", created: str = "") -> tuple[dict, bool]:
     """A file posted to the 🔖 channel. Identity is Telegram's
     file_unique_id, so the same file posted twice is one row. The caller
     writes the copy itself (set_fields snap_file=files/<id>.<ext>);
@@ -449,7 +451,7 @@ def add_file(file_uid: str, file_name: str, *, size: int = 0,
             "created, chat_id, msg_id, archive_state, file_name, file_size, "
             "tg_link) VALUES (?,?,?,?,?,?,?,?,?,'none',?,?,?)",
             (tg_link or key, key, name[:300], file_kind(name), memo, UNCAT,
-             _now(), str(chat_id or ""), int(msg_id or 0), name,
+             created or _now(), str(chat_id or ""), int(msg_id or 0), name,
              int(size or 0), tg_link))
         row = c.execute("SELECT * FROM links WHERE id=?",
                         (cur.lastrowid,)).fetchone()
@@ -485,7 +487,8 @@ def recent(limit: int = 15) -> list[dict]:
     cut = since()
     with _conn() as c:
         return [dict(r) for r in c.execute(
-            "SELECT * FROM links WHERE created >= ? ORDER BY id DESC LIMIT ?",
+            "SELECT * FROM links WHERE created >= ? "
+            "ORDER BY created DESC, msg_id DESC, id DESC LIMIT ?",
             (cut, limit))]
 
 
@@ -737,7 +740,10 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
     try:
         with _conn() as c:
             rows = [dict(r) for r in c.execute(
-                f"SELECT * FROM links WHERE 1=1{w} ORDER BY created DESC", a)]
+                f"SELECT * FROM links WHERE 1=1{w} "
+                # Post order: created is the post time (Telegram's own
+                # date), msg_id breaks same-second ties.
+                "ORDER BY created DESC, msg_id DESC, id DESC", a)]
     except sqlite3.Error:
         log.exception("bookmarks: links query failed")
         rows = []

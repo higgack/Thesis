@@ -781,6 +781,10 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   Links page and /links hide every 🔖 item created before it —
   hidden, never deleted. Show all again: set it to ''. Timestamps are
   normalised to KST first (meta.db stores naive UTC).
+- Order = post order (owner 2026-12-06): `created` is Telegram's post
+  time (`_posted_at(msg)`), not handling time, and lists sort
+  `created DESC, msg_id DESC`. A batch held during a restart is handled
+  concurrently in the same second and would otherwise scramble.
 - Nothing enters the 🔖 archive automatically — only what the owner posts
   to its channel. A notes-failure auto-stash existed briefly and was
   removed the same day (owner: it doesn't fit the channel's purpose).
