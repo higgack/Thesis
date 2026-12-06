@@ -89,6 +89,10 @@ CREATE TABLE IF NOT EXISTS links (
   tg_link TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_links_created ON links(created DESC);
+CREATE TABLE IF NOT EXISTS settings (
+  k TEXT PRIMARY KEY,
+  v TEXT
+);
 CREATE TABLE IF NOT EXISTS cats (
   name TEXT PRIMARY KEY,
   ord INTEGER DEFAULT 0
@@ -144,9 +148,37 @@ def _ro(path: Path):
 
 
 def init() -> None:
+    """Bot boot. Also pins the page's start time on the FIRST boot of the
+    version that introduced it (owner, 2026-12-06: "지금부터 의미있게 쓸
+    거라 그전 건 모두 없애줘"). Nothing is deleted — earlier links, notes
+    and RAG documents are only left out of the Links page and /links.
+    To show them again: UPDATE settings SET v='' WHERE k='since'."""
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
-    with _conn():
-        pass
+    with _conn() as c:
+        c.execute("INSERT OR IGNORE INTO settings (k, v) VALUES ('since', ?)",
+                  (_now(),))
+
+
+def since() -> str:
+    """KST ISO start of the Links page, or '' for no cut-off."""
+    with _conn() as c:
+        r = c.execute("SELECT v FROM settings WHERE k='since'").fetchone()
+    return (r[0] or "") if r else ""
+
+
+def _kst(ts: str, naive_is_utc: bool) -> str:
+    """Any stored timestamp → KST ISO (seconds). meta.db writes naive UTC
+    (datetime.utcnow); notes/bookmarks write KST with an offset. Mixing
+    them raw sorted RAG rows 9 hours off."""
+    if not ts:
+        return ""
+    try:
+        d = datetime.fromisoformat(ts.replace("Z", "+00:00").replace(" ", "T"))
+    except ValueError:
+        return ts
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc if naive_is_utc else _KST)
+    return d.astimezone(_KST).isoformat(timespec="seconds")
 
 
 # ------------------------------------------------------------ helpers ---
@@ -427,18 +459,22 @@ def by_reply(chat_id: str, reply_id: int) -> list[dict]:
 
 
 def recent(limit: int = 15) -> list[dict]:
+    cut = since()
     with _conn() as c:
         return [dict(r) for r in c.execute(
-            "SELECT * FROM links ORDER BY id DESC LIMIT ?", (limit,))]
+            "SELECT * FROM links WHERE created >= ? ORDER BY id DESC LIMIT ?",
+            (cut, limit))]
 
 
 def stats() -> dict:
+    cut = since()
     with _conn() as c:
-        n = c.execute("SELECT COUNT(*) FROM links").fetchone()[0]
-        a = c.execute("SELECT COUNT(*) FROM links WHERE archive_state='ok'"
-                      ).fetchone()[0]
-        s = c.execute("SELECT COUNT(*) FROM links WHERE snap_state='ok'"
-                      ).fetchone()[0]
+        n = c.execute("SELECT COUNT(*) FROM links WHERE created >= ?",
+                      (cut,)).fetchone()[0]
+        a = c.execute("SELECT COUNT(*) FROM links WHERE archive_state='ok' "
+                      "AND created >= ?", (cut,)).fetchone()[0]
+        s = c.execute("SELECT COUNT(*) FROM links WHERE snap_state='ok' "
+                      "AND created >= ?", (cut,)).fetchone()[0]
     return {"links": n, "archived": a, "snapped": s}
 
 
@@ -454,8 +490,9 @@ def category_counts() -> list[dict]:
     """[{name, count}] for 미분류 + every owner category, in display order."""
     with _conn() as c:
         n = dict(c.execute(
-            "SELECT category, COUNT(*) FROM links GROUP BY category"
-        ).fetchall())
+            "SELECT category, COUNT(*) FROM links WHERE created >= "
+            "COALESCE((SELECT v FROM settings WHERE k='since'), '') "
+            "GROUP BY category").fetchall())
         names = [r[0] for r in c.execute(
             "SELECT name FROM cats ORDER BY ord, rowid")]
     return ([{"name": UNCAT, "count": n.get(UNCAT, 0) + n.get("", 0)
@@ -615,6 +652,10 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
         want &= {"bm"}
     merged: dict[str, dict] = {}
     counts = {"bm": 0, "note": 0, "rag": 0}
+    try:
+        cut = since()
+    except sqlite3.Error:
+        cut = ""
 
     def _put(key: str, item: dict, which: str) -> None:
         cur = merged.get(key)
@@ -639,6 +680,9 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
             with _conn() as c:
                 w, a = _like_clause(["title", "url", "tags", "memo"], toks)
                 extra, ea = "", []
+                if cut:
+                    extra += " AND created >= ?"
+                    ea.append(cut)
                 if important_only:
                     extra += " AND important=1"
                 if category:
@@ -668,7 +712,8 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
                     "open": (f"snap/{r['id']}" if has_copy else "")
                     if is_file else r["url"],
                     "tg": r["tg_link"] or "",
-                    "date": r["created"] or "", "note_id": "", "doc_id": "",
+                    "date": _kst(r["created"] or "", False),
+                    "note_id": "", "doc_id": "",
                     "category": r["category"] or UNCAT,
                     "bm": {k: r[k] for k in (
                         "id", "tags", "memo", "important", "archive_url",
@@ -689,9 +734,14 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
                 base = ("FROM notes WHERE (source_ref LIKE 'http://%' OR "
                         "source_ref LIKE 'https://%' OR (source_ref NOT LIKE "
                         "'%:%' AND source_ref LIKE '%_._%'))")
+                ba: list = []
+                if cut:
+                    base += " AND created >= ?"
+                    ba.append(cut)
+                a = ba + a
                 if not toks:
                     counts["note"] = c.execute(
-                        "SELECT COUNT(*) " + base).fetchone()[0]
+                        "SELECT COUNT(*) " + base, ba).fetchone()[0]
                 rows = c.execute(
                     f"SELECT id, title, source_ref, category, updated "
                     f"{base}{w} ORDER BY updated DESC LIMIT ?",
@@ -703,7 +753,8 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
                     continue
                 ref = (r["source_ref"] or "").strip()
                 item = {"title": r["title"] or ref,
-                        "date": r["updated"] or "", "note_id": r["id"],
+                        "date": _kst(r["updated"] or "", False),
+                        "note_id": r["id"],
                         "doc_id": "", "category": "", "bm": None, "tg": ""}
                 _put(*_learned_item(ref, item), "note")
         except sqlite3.Error:
@@ -718,9 +769,16 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
                 # "tg-doc:<file_unique_id>:<file name>").
                 base = ("FROM documents WHERE (source LIKE 'http://%' OR "
                         "source LIKE 'https://%' OR source LIKE 'tg-doc:%')")
+                ba = []
+                if cut:
+                    # meta.db stores naive UTC — compare in its own format.
+                    base += " AND ingested_at >= ?"
+                    ba.append(datetime.fromisoformat(cut).astimezone(
+                        timezone.utc).replace(tzinfo=None).isoformat())
+                a = ba + a
                 if not toks:
                     counts["rag"] = c.execute(
-                        "SELECT COUNT(*) " + base).fetchone()[0]
+                        "SELECT COUNT(*) " + base, ba).fetchone()[0]
                 rows = c.execute(
                     f"SELECT id, title, source, ingested_at "
                     f"{base}{w} ORDER BY ingested_at DESC LIMIT ?",
@@ -733,7 +791,8 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
                 if src_.startswith("tg-doc:"):
                     src_ = src_.split(":", 2)[-1]
                 item = {"title": r["title"] or src_,
-                        "date": r["ingested_at"] or "", "note_id": "",
+                        "date": _kst(r["ingested_at"] or "", True),
+                        "note_id": "",
                         "doc_id": r["id"], "category": "", "bm": None,
                         "tg": ""}
                 _put(*_learned_item(src_, item), "rag")
@@ -745,10 +804,8 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
         i["title"] = i["title"] or i["sub"] or i["url"]
     if kind:
         items = [i for i in items if i["kind"] == kind]
-    # Dates come as ISO strings with differing tz suffixes; the first 19
-    # chars (YYYY-MM-DDTHH:MM:SS) sort correctly across all three.
-    items.sort(key=lambda i: (i["date"] or "")[:19].replace(" ", "T"),
-               reverse=True)
+    # All dates were normalised to KST ISO above, so they sort as strings.
+    items.sort(key=lambda i: i["date"] or "", reverse=True)
     if toks or kind:
         total = len(items)
         counts = {"bm": 0, "note": 0, "rag": 0}

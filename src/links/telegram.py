@@ -53,9 +53,9 @@ _LINKS_GUIDE_TEXT = """🔖 <b>링크 보관함 사용법</b>
 • 링크 → 🗄 archive.org 사본(원문이 지워져도 열림) + 📄 VM 본문 사본
   (PDF 링크는 파일 그대로, 유튜브는 자막이 있을 때만). 실패하면 30분마다
   최대 3번 다시 시도하고 채널 답장에 결과를 고쳐 적는다.
-• 파일 → 📎 원본 파일 그대로 VM에 영구 보관(자동 삭제 없음) + ✈ 이 채널의
-  글 자체가 두 번째 원본. 한 파일 500MB 초과면 VM에는 안 받고 텔레그램
-  글만 원본으로 둔다.
+• 파일 → 이 채널의 <b>텔레그램 글 자체가 원본</b>(크기 제한 없음, VM에는 안
+  받음 → 비용 0). 대시보드에서 파일을 누르면 텔레그램의 그 글로 바로 열린다.
+  그래서 <b>채널의 글을 지우면 원본도 사라진다</b> — 보관함 글은 지우지 말 것.
 
 <b>5. 대시보드 🔖 Links에서 정리·찾기</b>
 • 새 항목은 모두 <b>미분류</b>로 들어온다.
@@ -81,8 +81,8 @@ _LINKS_GUIDE_TEXT = """🔖 <b>링크 보관함 사용법</b>
 
 <b>8. 비용</b>
 저장·사본 만들기에 AI 호출이 없어 <b>₩0</b>. archive.org·본문 가져오기도 무료.
-VM 디스크는 이미 잡혀 있는 용량을 쓰므로 파일이 아주 많아지기 전엔 추가
-요금 없음(주간 스냅샷에는 늘어난 만큼 조금 반영).
+파일은 텔레그램에만 있으니 VM 디스크·백업·전송 요금도 0. 링크 본문 사본(글자)만
+VM에 남는데 아주 작다.
 
 <b>9. 알아둘 점</b>
 • archive.org 사본은 <b>공개</b>된다 — 비공개로 둘 링크는 올리지 말 것.
@@ -133,9 +133,6 @@ def _post_urls(msg) -> list[str]:
     return out
 
 
-_FILE_MAX = int(os.getenv("LINKS_FILE_MAX_MB", "500")) * 1024 * 1024
-
-
 def _tg_link(msg) -> str:
     """t.me link to the post itself — Telegram keeps the original even if
     the VM copy is lost (private channel → t.me/c/<id>/<msg>)."""
@@ -176,37 +173,19 @@ def _attachment(msg) -> dict | None:
 
 
 async def _save_attachment(att: dict, memo: str, msg, tg: str, ctx):
-    """Keep the file itself in data/bookmarks/files/<id><ext> — never
-    pruned, never learned (₩0). Over LINKS_FILE_MAX_MB (default 500) or
-    on a failed download only the Telegram link is kept: the post still
-    holds the original."""
-    from pathlib import Path
+    """Record a file posted to the 🔖 channel. The file itself is NOT
+    copied to the VM (owner, 2026-12-06): the Telegram post is the
+    original and the dashboard opens it through the t.me link — no disk,
+    snapshot or egress cost. Rows from the short-lived download version
+    (728e099) keep their VM copy and still open from it."""
     row, created = await asyncio.to_thread(
         bookmarks.add_file, att["uid"], att["name"], size=att["size"],
         memo=memo, chat_id=str(msg.chat.id), msg_id=msg.message_id,
         tg_link=tg)
-    if row["snap_state"] == "ok" and bookmarks.snap_path(row):
-        return row, created
-    fields: dict = {"snap_state": "fail"}
-    if att["size"] and att["size"] > _FILE_MAX:
-        log.info("bookmark file too large (%d bytes) — link only", att["size"])
-    else:
-        ext = Path(att["name"]).suffix.lower()
-        ext = ext if 1 < len(ext) <= 11 and ext[1:].isalnum() else ""
-        rel = f"files/{row['id']}{ext}"
-        dest = bookmarks.SNAP_DIR / rel
-        try:
-            await asyncio.to_thread(dest.parent.mkdir, parents=True,
-                                    exist_ok=True)
-            tf = await ctx.bot.get_file(att["file_id"])
-            await tf.download_to_drive(custom_path=dest)
-            size = await asyncio.to_thread(lambda: dest.stat().st_size)
-            fields = {"snap_state": "ok", "snap_file": rel, "snap_len": size,
-                      "file_size": size}
-        except Exception as e:
-            log.warning("bookmark file download failed: %s", str(e)[:160])
-    await asyncio.to_thread(bookmarks.set_fields, row["id"], **fields)
-    row.update(fields)
+    if row["snap_state"] == "pending":
+        await asyncio.to_thread(bookmarks.set_fields, row["id"],
+                                snap_state="none")
+        row["snap_state"] = "none"
     return row, created
 
 
@@ -215,8 +194,9 @@ def _status_line(row: dict) -> str:
     if (row.get("url_key") or "").startswith("tgfile:"):
         size = int(row.get("file_size") or 0)
         mb = f" ({size / 1048576:.1f}MB)" if size else ""
-        state = ("✅ 원본 파일 보관" if row.get("snap_state") == "ok" else
-                 "⚠️ VM 저장 실패 — 이 텔레그램 글이 원본")
+        state = ("✅ 보관됨 — 이 글이 원본 (대시보드에서 누르면 여기로 옴)"
+                 if row.get("tg_link") else
+                 "⚠️ 텔레그램 글 링크를 못 만들었어 — 대시보드에서 못 열 수 있음")
         return (f"📎 <b>#{row['id']}</b> {_esc(row.get('title') or '')}{mb}"
                 f"\n   {state}")
     kind = bookmarks.KIND_LABELS.get(row.get("kind") or "web", "🌐 웹")

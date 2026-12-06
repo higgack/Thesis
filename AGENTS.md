@@ -762,14 +762,20 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   newest 40) are appended as examples to the note synth/classify prompts
   (`synth._owner_examples`) — examples, not more rules. Check new notes'
   categories after changing it.
-- Files posted to the 🔖 channel are stored whole in
-  `data/bookmarks/files/<id><ext>` (never pruned, never learned; over
-  `LINKS_FILE_MAX_MB`=500 → Telegram link only) with a t.me link to the
-  post. Out of the daily backup (the post is the second copy). Learned
+- Files posted to the 🔖 channel are NOT copied to the VM (owner,
+  2026-12-06, cost): the Telegram post is the original and the row keeps
+  its t.me link (`tg_link`), which the dashboard opens. Rows from 728e099
+  (download version) keep `data/bookmarks/files/…` and still open from it;
+  that dir stays out of the daily backup. Learned
   files (notes source_ref = file name, RAG source = `tg-doc:<uid>:<name>`)
   are listed too and open from `data/files` while it still exists — the
   90-day `FILES_RETENTION_DAYS` prune stays on (owner's call 2026-12-06:
   only must-keep originals go to 🔖).
+- Start cut-off: `settings.since` in bookmarks.db is pinned on the first
+  boot of the version that added it (owner 2026-12-06: start fresh). The
+  Links page and /links hide every 🔖/note/RAG item created before it —
+  hidden, never deleted. Show all again: set it to ''. Timestamps are
+  normalised to KST first (meta.db stores naive UTC).
 - Auto-stash: a 학습노트-channel link whose page can't be read is saved
   here (#학습실패). RAG-channel failures are NOT stashed — owner's call,
   too many (auto-forwarded digests).

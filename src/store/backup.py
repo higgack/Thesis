@@ -61,8 +61,8 @@ _DB_FILES = [
 _JSON_GLOB = "*.json"   # wiki_*, ignored_*, notify_acks, dart_cap, …
 _DIR_TREES = ["wiki"]   # data/wiki/*.md
 # 🔖 link archive text copies (data/bookmarks/<id>.md). Its PDF copies
-# (up to 30MB each) and the stored files (data/bookmarks/files/, up to
-# LINKS_FILE_MAX_MB each) stay out of the daily tar on purpose — a PDF
+# (up to 30MB each) and files stored by the short-lived download version
+# (data/bookmarks/files/) stay out of the daily tar on purpose — a PDF
 # link also has an archive.org copy, every stored file still sits in its
 # Telegram post, and a few of them would dwarf the rest of the backup
 # (owner's call 2026-12-06).

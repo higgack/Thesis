@@ -184,12 +184,12 @@ function row(it){
   } else if (it.open) {
     var f = el('a', 'act', '📎 파일 열기'); f.href = API + it.open;
     f.target = '_blank'; acts.appendChild(f);
-  } else {
+  } else if (!it.tg) {
     acts.appendChild(el('span', 'act off',
-      bm ? '📎 VM 사본 없음' : '📎 원본 없음(보관 기간 지남)'));
+      bm ? '📎 열 수 있는 원본 없음' : '📎 원본 없음(보관 기간 지남)'));
   }
   if (it.tg) {
-    var g = el('a', 'act', '✈ 텔레그램 원본'); g.href = it.tg;
+    var g = el('a', 'act', '✈ 텔레그램에서 열기'); g.href = it.tg;
     g.target = '_blank'; g.rel = 'noopener'; acts.appendChild(g);
   }
   if (it.note_id) {
@@ -410,7 +410,7 @@ def _page(token: str) -> str:
         "<div class='card'><div class='label'>🧠 RAG 링크</div>"
         "<div class='value' id='n-rag'>–</div></div></div>"
         "<div class='help'>꼭 원본을 다시 봐야 하는 링크·파일 모음. "
-        "🔖 보관함 = 채널에 올린 것(학습 안 함 · 파일은 원본 영구 보관) · "
+        "🔖 보관함 = 채널에 올린 것(학습 안 함 · 파일은 ✈ 텔레그램의 그 글이 원본) · "
         "📝 학습노트 · 🧠 RAG (이 둘의 파일 원본은 남아 있는 동안만 열림).<br>"
         "정리: ＋ 카테고리로 칸을 만들고, 미분류의 링크를 드롭다운이나 "
         "☐ 여러 개 체크 → 아래 막대로 옮겨. 제목은 ✏.</div>"
