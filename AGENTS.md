@@ -762,6 +762,14 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   newest 40) are appended as examples to the note synth/classify prompts
   (`synth._owner_examples`) — examples, not more rules. Check new notes'
   categories after changing it.
+- Files posted to the 🔖 channel are stored whole in
+  `data/bookmarks/files/<id><ext>` (never pruned, never learned; over
+  `LINKS_FILE_MAX_MB`=500 → Telegram link only) with a t.me link to the
+  post. Out of the daily backup (the post is the second copy). Learned
+  files (notes source_ref = file name, RAG source = `tg-doc:<uid>:<name>`)
+  are listed too and open from `data/files` while it still exists — the
+  90-day `FILES_RETENTION_DAYS` prune stays on (owner's call 2026-12-06:
+  only must-keep originals go to 🔖).
 - Auto-stash: a 학습노트-channel link whose page can't be read is saved
   here (#학습실패). RAG-channel failures are NOT stashed — owner's call,
   too many (auto-forwarded digests).

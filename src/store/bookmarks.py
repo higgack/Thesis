@@ -42,6 +42,10 @@ _DB = config.DATA_DIR / "bookmarks.db"
 SNAP_DIR = config.DATA_DIR / "bookmarks"
 _BIND_FILE = config.DATA_DIR / "bookmarks_channel.json"
 _META_DB = config.DATA_DIR / "meta.db"
+# Raw copies kept by the learning pipelines (bot._prune_old_ingested_files
+# deletes RAG ones after FILES_RETENTION_DAYS — owner chose to keep that,
+# 2026-12-06: files that matter go to the 🔖 channel, which never prunes).
+_LEARNED_FILES = config.DATA_DIR / "files"
 _NOTES_DB = config.DATA_DIR / "notes.db"
 
 # Categories are the OWNER's own (2026-12-06: "카테고리는 내가 새롭게
@@ -79,7 +83,10 @@ CREATE TABLE IF NOT EXISTS links (
   attempts INTEGER DEFAULT 0,
   chat_id TEXT DEFAULT '',
   msg_id INTEGER DEFAULT 0,
-  reply_id INTEGER DEFAULT 0
+  reply_id INTEGER DEFAULT 0,
+  file_name TEXT DEFAULT '',
+  file_size INTEGER DEFAULT 0,
+  tg_link TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_links_created ON links(created DESC);
 CREATE TABLE IF NOT EXISTS cats (
@@ -106,6 +113,11 @@ def _conn():
             if "category" not in cols:
                 c.execute("ALTER TABLE links ADD COLUMN category TEXT "
                           "DEFAULT '미분류'")
+            for col, ddl in (("file_name", "TEXT DEFAULT ''"),
+                             ("file_size", "INTEGER DEFAULT 0"),
+                             ("tg_link", "TEXT DEFAULT ''")):
+                if col not in cols:
+                    c.execute(f"ALTER TABLE links ADD COLUMN {col} {ddl}")
             # The first deploy (749d6a7) had preset note buckets; a link
             # filed into one of them keeps it as an owner category
             # rather than silently losing its filing.
@@ -183,8 +195,26 @@ _KIND_RULES = (
 KIND_LABELS = {
     "youtube": "▶ 유튜브", "notion": "N 노션", "evernote": "E 에버노트",
     "blog": "✎ 블로그", "x": "𝕏 X", "paper": "📄 논문", "pdf": "PDF",
-    "web": "🌐 웹",
+    "web": "🌐 웹", "file": "📎 파일", "image": "🖼 이미지",
 }
+_IMG_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".bmp"}
+
+
+def file_kind(name: str) -> str:
+    ext = Path(name or "").suffix.lower()
+    if ext == ".pdf":
+        return "pdf"
+    return "image" if ext in _IMG_EXT else "file"
+
+
+def learned_file(name: str) -> Path | None:
+    """data/files/<name> when that raw copy still exists (basename only —
+    a stored name can never point outside the directory)."""
+    base = Path(name or "").name
+    if not base or base in (".", ".."):
+        return None
+    p = _LEARNED_FILES / base
+    return p if p.is_file() else None
 
 
 def kind_of(url: str) -> str:
@@ -242,7 +272,7 @@ def _merge_tags(old: str, new: list[str]) -> str:
 
 def add(url: str, *, tags: list[str] | None = None, memo: str = "",
         title: str = "", chat_id: str = "", msg_id: int = 0,
-        ) -> tuple[dict, bool]:
+        tg_link: str = "") -> tuple[dict, bool]:
     """Insert, or merge tags/memo into the existing row for the same page.
     Returns (row, created)."""
     key = url_key(url)
@@ -263,10 +293,11 @@ def add(url: str, *, tags: list[str] | None = None, memo: str = "",
         cat = next((t for t in (tags or []) if t in own), UNCAT)
         cur = c.execute(
             "INSERT INTO links (url, url_key, title, kind, tags, memo, "
-            "category, created, chat_id, msg_id) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "category, created, chat_id, msg_id, tg_link) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (url, key, title[:300], kind_of(url), _merge_tags("", tags or []),
-             memo, cat, _now(), str(chat_id or ""), int(msg_id or 0)))
+             memo, cat, _now(), str(chat_id or ""), int(msg_id or 0),
+             tg_link))
         row = c.execute("SELECT * FROM links WHERE id=?",
                         (cur.lastrowid,)).fetchone()
         return dict(row), True
@@ -280,6 +311,7 @@ def get(link_id: int) -> dict | None:
 
 def set_fields(link_id: int, **fields) -> None:
     allowed = {"title", "tags", "memo", "important", "category", "archive_url",
+               "tg_link",
                "archive_state", "snap_file", "snap_len", "snap_state",
                "attempts", "reply_id", "kind"}
     cols = [k for k in fields if k in allowed]
@@ -335,9 +367,42 @@ def snap_path(row: dict) -> Path | None:
     """Absolute path of a link's text/PDF copy, or None. The stored name
     is re-validated so a tampered DB value can't point outside SNAP_DIR."""
     name = (row or {}).get("snap_file") or ""
-    if not re.fullmatch(r"\d+\.(md|pdf)", name):
+    if not re.fullmatch(r"\d+\.(md|pdf)|files/\d+(\.[A-Za-z0-9]{1,10})?",
+                        name):
         return None
     return SNAP_DIR / name
+
+
+def add_file(file_uid: str, file_name: str, *, size: int = 0,
+             memo: str = "", chat_id: str = "", msg_id: int = 0,
+             tg_link: str = "") -> tuple[dict, bool]:
+    """A file posted to the 🔖 channel. Identity is Telegram's
+    file_unique_id, so the same file posted twice is one row. The caller
+    writes the copy itself (set_fields snap_file=files/<id>.<ext>);
+    archive.org does not apply to a file (archive_state='none')."""
+    key = "tgfile:" + file_uid
+    name = Path(file_name or "").name or file_uid
+    with _conn() as c:
+        row = c.execute("SELECT * FROM links WHERE url_key=?", (key,)).fetchone()
+        if row:
+            new_memo = row["memo"] or ""
+            if memo and memo not in new_memo:
+                new_memo = (new_memo + "\n" + memo).strip()
+                c.execute("UPDATE links SET memo=? WHERE id=?",
+                          (new_memo, row["id"]))
+            out = dict(row)
+            out["memo"] = new_memo
+            return out, False
+        cur = c.execute(
+            "INSERT INTO links (url, url_key, title, kind, memo, category, "
+            "created, chat_id, msg_id, archive_state, file_name, file_size, "
+            "tg_link) VALUES (?,?,?,?,?,?,?,?,?,'none',?,?,?)",
+            (tg_link or key, key, name[:300], file_kind(name), memo, UNCAT,
+             _now(), str(chat_id or ""), int(msg_id or 0), name,
+             int(size or 0), tg_link))
+        row = c.execute("SELECT * FROM links WHERE id=?",
+                        (cur.lastrowid,)).fetchone()
+        return dict(row), True
 
 
 def needs_work(limit: int = 20) -> list[dict]:
@@ -345,7 +410,8 @@ def needs_work(limit: int = 20) -> list[dict]:
     first, under the attempt cap."""
     with _conn() as c:
         rows = c.execute(
-            "SELECT * FROM links WHERE attempts < ? AND "
+            "SELECT * FROM links WHERE attempts < ? "
+            "AND url_key NOT LIKE 'tgfile:%' AND "
             "(archive_state IN ('pending','fail') OR "
             " snap_state IN ('pending','fail')) "
             "ORDER BY id LIMIT ?", (MAX_ATTEMPTS, limit)).fetchall()
@@ -511,6 +577,20 @@ def _like_clause(cols: list[str], toks: list[str]) -> tuple[str, list]:
     return " AND " + " AND ".join(parts), args
 
 
+def _learned_item(ref: str, item: dict) -> tuple[str, dict]:
+    """(dedup key, item) for a notes/RAG source: an http URL, or a bare
+    file name whose raw copy may still sit in data/files (RAG copies are
+    pruned after FILES_RETENTION_DAYS — then there is nothing to open)."""
+    if ref.startswith(("http://", "https://")):
+        item.update(url=ref, sub=ref, open=ref, kind=kind_of(ref))
+        return url_key(ref), item
+    from urllib.parse import quote
+    has = learned_file(ref) is not None
+    item.update(url="", sub=ref, kind=file_kind(ref),
+                open=f"learned?name={quote(Path(ref).name)}" if has else "")
+    return "file:" + Path(ref).name.lower(), item
+
+
 def search_all(q: str = "", *, src: str = "all", kind: str = "",
                category: str = "", important_only: bool = False,
                offset: int = 0,
@@ -544,7 +624,7 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
             return
         if which not in cur["srcs"]:
             cur["srcs"].append(which)
-        for f in ("note_id", "doc_id", "category", "bm"):
+        for f in ("note_id", "doc_id", "category", "bm", "open", "tg"):
             if item.get(f) and not cur.get(f):
                 cur[f] = item[f]
         # A saved link's own title wins; an empty one is filled from
@@ -578,16 +658,23 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
                 if toks and not ok(" ".join((r["title"], r["url"], r["tags"],
                                              r["memo"]))):
                     continue
+                is_file = r["url_key"].startswith("tgfile:")
+                has_copy = bool(snap_path(r) and snap_path(r).exists())
                 _put(r["url_key"], {
-                    "url": r["url"], "title": r["title"] or "",
+                    "url": "" if is_file else r["url"],
+                    "title": r["title"] or "",
                     "kind": r["kind"] or kind_of(r["url"]),
+                    "sub": r["file_name"] if is_file else r["url"],
+                    "open": (f"snap/{r['id']}" if has_copy else "")
+                    if is_file else r["url"],
+                    "tg": r["tg_link"] or "",
                     "date": r["created"] or "", "note_id": "", "doc_id": "",
                     "category": r["category"] or UNCAT,
                     "bm": {k: r[k] for k in (
                         "id", "tags", "memo", "important", "archive_url",
                         "archive_state", "snap_state", "snap_len",
-                        "snap_file")}
-                    | {"snap": bool(snap_path(r) and snap_path(r).exists())},
+                        "snap_file", "file_size")}
+                    | {"snap": has_copy, "is_file": is_file},
                 }, "bm")
         except sqlite3.Error:
             log.exception("bookmarks: links query failed")
@@ -597,8 +684,11 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
         try:
             with _ro(_NOTES_DB) as c:
                 w, a = _like_clause(["title", "source_ref", "category"], toks)
+                # http sources, plus uploaded files (source_ref = the bare
+                # file name; text/photo/voice refs carry a "kind:" prefix).
                 base = ("FROM notes WHERE (source_ref LIKE 'http://%' OR "
-                        "source_ref LIKE 'https://%')")
+                        "source_ref LIKE 'https://%' OR (source_ref NOT LIKE "
+                        "'%:%' AND source_ref LIKE '%_._%'))")
                 if not toks:
                     counts["note"] = c.execute(
                         "SELECT COUNT(*) " + base).fetchone()[0]
@@ -611,13 +701,11 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
                                              r["source_ref"] or "",
                                              r["category"] or ""))):
                     continue
-                url = (r["source_ref"] or "").strip()
-                _put(url_key(url), {
-                    "url": url, "title": r["title"] or url,
-                    "kind": kind_of(url), "date": r["updated"] or "",
-                    "note_id": r["id"], "doc_id": "",
-                    "category": "", "bm": None,
-                }, "note")
+                ref = (r["source_ref"] or "").strip()
+                item = {"title": r["title"] or ref,
+                        "date": r["updated"] or "", "note_id": r["id"],
+                        "doc_id": "", "category": "", "bm": None, "tg": ""}
+                _put(*_learned_item(ref, item), "note")
         except sqlite3.Error:
             log.exception("bookmarks: notes query failed")
 
@@ -626,8 +714,10 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
         try:
             with _ro(_META_DB) as c:
                 w, a = _like_clause(["title", "source"], toks)
+                # http sources, plus files sent to the bot (source =
+                # "tg-doc:<file_unique_id>:<file name>").
                 base = ("FROM documents WHERE (source LIKE 'http://%' OR "
-                        "source LIKE 'https://%')")
+                        "source LIKE 'https://%' OR source LIKE 'tg-doc:%')")
                 if not toks:
                     counts["rag"] = c.execute(
                         "SELECT COUNT(*) " + base).fetchone()[0]
@@ -639,19 +729,20 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
                 if toks and not ok(" ".join((r["title"] or "",
                                              r["source"] or ""))):
                     continue
-                url = (r["source"] or "").strip()
-                _put(url_key(url), {
-                    "url": url, "title": r["title"] or url,
-                    "kind": kind_of(url), "date": r["ingested_at"] or "",
-                    "note_id": "", "doc_id": r["id"], "category": "",
-                    "bm": None,
-                }, "rag")
+                src_ = (r["source"] or "").strip()
+                if src_.startswith("tg-doc:"):
+                    src_ = src_.split(":", 2)[-1]
+                item = {"title": r["title"] or src_,
+                        "date": r["ingested_at"] or "", "note_id": "",
+                        "doc_id": r["id"], "category": "", "bm": None,
+                        "tg": ""}
+                _put(*_learned_item(src_, item), "rag")
         except sqlite3.Error:
             log.exception("bookmarks: meta query failed")
 
     items = list(merged.values())
     for i in items:
-        i["title"] = i["title"] or i["url"]
+        i["title"] = i["title"] or i["sub"] or i["url"]
     if kind:
         items = [i for i in items if i["kind"] == kind]
     # Dates come as ISO strings with differing tz suffixes; the first 19

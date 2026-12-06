@@ -2012,7 +2012,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 📚 <b>위키</b>(매시 정시·요약 1일1회): /wiki · /wiki_today · /wiki_recent · /wiki_new · /wiki_lint · /wiki_status · /wiki_cost · /wiki_run · /wiki_drain · /wiki_split · /wiki_dedup · /wiki_prune · /wiki_prune_confirm · /wiki_fix · /wiki_fix_confirm · /wiki_rename · /wiki_delete · /wiki_backfill · /wiki_pending · /wiki_failed · /wiki_off · /wiki_on · 상세: /wiki_guide
 
 📒 <b>학습 노트</b>: /notes · /notes_resync · 상세: /notes_guide
-🔖 <b>링크 보관함</b>(원본만·₩0·대시보드 🔖Links): /links [kw] · 채널서 /links_bind
+🔖 <b>링크 보관함</b>(원본만·₩0): /links [kw] · /links_bind · 상세: /links_guide
 
 🇰🇷 <b>한국</b>
   KIPRIS: /company_patents · /patent_detail · /citing_patents
@@ -2609,6 +2609,10 @@ WIKI_ENABLED=0(Chroma/meta.db 안 건드려 끄면 기존 RAG 그대로) · 상�
 링크만 붙여넣어도 저장된다(#·메모는 선택). 제목은 링크에서 자동으로 가져오고,
 못 가져오면 주소로 두었다가 대시보드에서 ✏ 제목으로 바꾸면 된다.
 링크와 함께 적은 글은 메모로 저장(선택). 링크 여러 개도 한 번에.
+<b>파일</b>(PDF·워드·PPT·엑셀·한글·사진·영상·음성)도 올리면 원본 그대로
+영구 보관한다(자동 삭제 없음, 학습 안 함, ₩0). 대시보드에서 📎 파일 열기,
+그리고 ✈ 텔레그램 원본(그 채널 글)으로도 열린다. 한 파일 500MB 넘으면 VM에는
+안 받고 텔레그램 글만 원본으로 둔다(.env LINKS_FILE_MAX_MB).
 카테고리는 내가 직접 만든다(대시보드 🔖 Links의 ＋ 카테고리 · 이름 변경 · 삭제,
 삭제해도 링크는 미분류로 옮겨질 뿐). 새 링크는 미분류로 들어가고, 링크 줄의
 드롭다운으로 옮기거나 ☐ 여러 개 체크 → 아래 막대에서 한꺼번에 옮긴다.
@@ -2619,10 +2623,13 @@ WIKI_ENABLED=0(Chroma/meta.db 안 건드려 끄면 기존 RAG 그대로) · 상�
 개인 대화창에 뜬 [✅ 연결] 누르기. .env 수정 필요 없음.
 
 <b>명령어</b>
+• <b>/links_guide</b> 링크 보관함 설명서(목적·연결·올리는 법·정리·비용)
 • <b>/links</b> 보관함 개수 + 최근 15개
 • <b>/links &lt;검색어&gt;</b> 🔖 보관함 + 📝 학습노트 + 🧠 RAG의 원문 링크를
   한 번에 찾음(같은 링크는 한 줄). 영문은 단어 앞부분 기준 — "SEA"가
   research에는 안 걸림. 보관함 채널에서 쳐도 됨.
+• 학습노트·RAG로 보낸 파일도 목록에 함께 보인다 — 원본이 남아 있는 동안만
+  열린다(RAG 원본은 90일 뒤 자동 삭제). 꼭 남길 파일은 🔖 채널에 올릴 것.
 • 대시보드 🔖 Links: 내 카테고리별 보기·검색·출처/종류 필터·★·제목/카테고리/
   메모 수정·🗑(보관함에서만 삭제,
   학습노트·RAG는 그대로)
@@ -9667,13 +9674,10 @@ async def on_channel_post(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     # UpdateType.MESSAGES = message/edited_message only), so /help typed
     # in the channel fell through to ingest. Route it here; cmd_start
     # itself checks the post is from one of my channels.
-    head = (msg.text or "").strip().split(maxsplit=1)
-    if head and head[0].split("@", 1)[0].lower() in ("/help", "/start"):
-        await cmd_start(update, ctx)
-        return
     # 🔖 link-archive channel (+ its owner-confirmed /links_bind) — saves
-    # links only, never learns them. Checked before the channel filter
-    # below, which would otherwise drop the not-yet-bound channel.
+    # links only, never learns them. Checked FIRST: before the channel
+    # filter below (which would drop the not-yet-bound channel) and before
+    # /help (which there must show the archive's own guide).
     try:
         from .links import telegram as _links_tg
         if await _links_tg.maybe_handle_channel_post(msg, ctx):
@@ -9687,6 +9691,10 @@ async def on_channel_post(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 return
         except Exception:
             pass
+    head = (msg.text or "").strip().split(maxsplit=1)
+    if head and head[0].split("@", 1)[0].lower() in ("/help", "/start"):
+        await cmd_start(update, ctx)
+        return
     # Dedicated study-notes channel → route to the 체화 pipeline instead
     # of the brain ingest (keeps study material out of the wiki).
     if config.STUDY_CHANNEL_ID and str(msg.chat.id) == config.STUDY_CHANNEL_ID:

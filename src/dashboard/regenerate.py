@@ -1619,8 +1619,8 @@ def _render_index(rows: list[dict], stats: dict, token: str = "") -> str:
         f"<a href='/{token}/kg/' class='nav-shortcut'>🕸 KG</a> "
         f"<a href='/{token}/wiki/' class='nav-shortcut'>📚 Wiki</a> "
         f"<a href='/{token}/notes/' class='nav-shortcut'>📒 Note</a> "
-        f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
         f"<a href='/{token}/links/' class='nav-shortcut'>🔖 Links</a> "
+        f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
         f"<a href='/{token}/commands/' class='nav-shortcut'>📋 Commands</a> "
         "<a href='https://echodiary-eng.vercel.app/' class='nav-shortcut' "
         "target='_blank' rel='noopener'>📅 Daily</a> "
@@ -2182,8 +2182,8 @@ def _render_commands_page(token: str, lookup_guide: str,
         f"<a href='/{token}/kg/' class='nav-shortcut'>🕸 KG</a> "
         f"<a href='/{token}/wiki/' class='nav-shortcut'>📚 Wiki</a> "
         f"<a href='/{token}/notes/' class='nav-shortcut'>📒 Note</a> "
-        f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
         f"<a href='/{token}/links/' class='nav-shortcut'>🔖 Links</a> "
+        f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
         "<a href='https://echodiary-eng.vercel.app/' class='nav-shortcut' "
         "target='_blank' rel='noopener'>📅 Daily</a> "
         "<a href='https://www.teumjournal.com/' class='nav-shortcut' "
@@ -2538,6 +2538,11 @@ def regenerate() -> None:
                     txt = getattr(bot_mod, attr, "")
                     if txt:
                         guide_texts[key] = txt
+                try:
+                    from ..links.telegram import _LINKS_GUIDE_TEXT
+                    guide_texts["links_guide"] = _LINKS_GUIDE_TEXT
+                except Exception:
+                    log.warning("links guide unavailable for commands page")
                 cmd_dir = target / "commands"
                 cmd_dir.mkdir(parents=True, exist_ok=True)
                 cmd_html = _render_commands_page(

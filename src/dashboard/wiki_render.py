@@ -1058,8 +1058,8 @@ def _topbar(token: str, current: str = "") -> str:
         f'<a href="/{token}/" class="nav-link">Q&A Archive</a>'
         f'<a href="/{token}/kg/" class="nav-link">🕸 KG</a>'
         f'<a href="/{token}/notes/" class="nav-link">Note</a>'
-        f'<a href="/{token}/universe/" class="nav-link">🌌 Universe</a>'
         f'<a href="/{token}/links/" class="nav-link">🔖 Links</a>'
+        f'<a href="/{token}/universe/" class="nav-link">🌌 Universe</a>'
         f'<a href="/{token}/commands/" class="nav-link">Commands</a>'
         '<a href="https://echodiary-eng.vercel.app/" class="nav-link" target="_blank" rel="noopener">Daily</a>'
         '<a href="https://www.teumjournal.com/" class="nav-link" target="_blank" rel="noopener">Teum</a>'
@@ -1530,7 +1530,7 @@ def render_wiki(token: str) -> int:
     # _TPL_VERSION: bump on ANY template/CSS/JS change in this file —
     # the incremental skip means already-rendered topic pages would
     # otherwise keep old markup forever (their .md never changes).
-    _TPL_VERSION = "19"  # bumped: 상단 메뉴에 🔖 Links
+    _TPL_VERSION = "20"  # bumped: 🔖 Links를 Universe 앞으로
     cache_path = config.DATA_DIR / "wiki_render_cache.json"
     fp = hashlib.sha1(
         ("|".join(all_topics) + "\x00" + token + "\x00" + _TPL_VERSION

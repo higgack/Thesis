@@ -156,12 +156,16 @@ function row(it){
     };
     top.appendChild(sel);
   }
-  var a = el('a', 't', it.title || it.url);
-  a.href = it.url; a.target = '_blank'; a.rel = 'noopener';
+  // it.open: an http URL, or a path under /links/ (snap/<id>, learned?…)
+  // for files; '' when nothing can be opened (e.g. a pruned learned file).
+  var href = it.open ? (/^https?:/.test(it.open) ? it.open : API + it.open)
+                     : (it.tg || '');
+  var a = el(href ? 'a' : 'span', 't', it.title || it.sub || it.url);
+  if (href) { a.href = href; a.target = '_blank'; a.rel = 'noopener'; }
   top.appendChild(a);
   top.appendChild(el('span', 'date', (it.date || '').slice(0, 10)));
   d.appendChild(top);
-  d.appendChild(el('div', 'url', it.url));
+  d.appendChild(el('div', 'url', it.sub || it.url));
   if (bm && bm.tags) {
     var tg = el('div', 'tags');
     bm.tags.split(' ').forEach(function(t){
@@ -174,14 +178,26 @@ function row(it){
   }
   if (bm && bm.memo) d.appendChild(el('div', 'memo', bm.memo));
   var acts = el('div', 'acts');
-  var o = el('a', 'act', '↗ 원문'); o.href = it.url; o.target = '_blank';
-  o.rel = 'noopener'; acts.appendChild(o);
+  if (it.url) {
+    var o = el('a', 'act', '↗ 원문'); o.href = it.url; o.target = '_blank';
+    o.rel = 'noopener'; acts.appendChild(o);
+  } else if (it.open) {
+    var f = el('a', 'act', '📎 파일 열기'); f.href = API + it.open;
+    f.target = '_blank'; acts.appendChild(f);
+  } else {
+    acts.appendChild(el('span', 'act off',
+      bm ? '📎 VM 사본 없음' : '📎 원본 없음(보관 기간 지남)'));
+  }
+  if (it.tg) {
+    var g = el('a', 'act', '✈ 텔레그램 원본'); g.href = it.tg;
+    g.target = '_blank'; g.rel = 'noopener'; acts.appendChild(g);
+  }
   if (it.note_id) {
     var n = el('a', 'act', '📝 학습노트');
     n.href = '/' + TOKEN + '/notes/note-' + encodeURIComponent(it.note_id) + '.html';
     acts.appendChild(n);
   }
-  if (bm) {
+  if (bm && !bm.is_file) {
     if (bm.archive_url) {
       var w = el('a', 'act', '🗄 archive.org'); w.href = bm.archive_url;
       w.target = '_blank'; w.rel = 'noopener'; acts.appendChild(w);
@@ -197,6 +213,8 @@ function row(it){
       acts.appendChild(el('span', 'act off',
         bm.snap_state === 'fail' ? '📄 본문 없음' : '📄 만드는 중'));
     }
+  }
+  if (bm) {
     var star = el('button', 'act' + (bm.important ? ' on' : ''), bm.important ? '★' : '☆');
     star.onclick = function(){
       var v = !bm.important;
@@ -391,14 +409,11 @@ def _page(token: str) -> str:
         "<div class='value' id='n-note'>–</div></div>"
         "<div class='card'><div class='label'>🧠 RAG 링크</div>"
         "<div class='value' id='n-rag'>–</div></div></div>"
-        "<div class='help'>모든 원문 링크를 한곳에서 찾는 곳이야. "
-        "🔖 = 링크 보관함 채널에 올린 것(학습 안 함, archive.org 사본 + 본문 사본) · "
-        "📝 = 학습노트 · 🧠 = RAG. 같은 링크는 한 줄로 합쳐져. "
-        "영문 검색은 단어 앞부분 기준이라 'SEA'가 research에는 안 걸려. "
-        "학습노트 채널에서 봇이 못 읽은 링크는 자동으로 여기(미분류, #학습실패)에 와. "
-        "카테고리는 ＋로 직접 만들고, 새 링크는 <b>미분류</b>로 들어와. "
-        "링크마다 드롭다운으로 옮기거나, 왼쪽 ☐를 여러 개 체크해 아래 "
-        "막대에서 한꺼번에 옮겨. 제목은 ✏로 바꿔.</div>"
+        "<div class='help'>꼭 원본을 다시 봐야 하는 링크·파일 모음. "
+        "🔖 보관함 = 채널에 올린 것(학습 안 함 · 파일은 원본 영구 보관) · "
+        "📝 학습노트 · 🧠 RAG (이 둘의 파일 원본은 남아 있는 동안만 열림).<br>"
+        "정리: ＋ 카테고리로 칸을 만들고, 미분류의 링크를 드롭다운이나 "
+        "☐ 여러 개 체크 → 아래 막대로 옮겨. 제목은 ✏.</div>"
         "<div class='controls'><input id='q' type='search' "
         "placeholder='제목·주소·메모 검색 (예: SEA, fmkorea)'></div>"
         "<div class='fbar' id='fsrc'>"

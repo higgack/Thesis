@@ -116,6 +116,7 @@ _LINKS_API_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/api/?$")
 _LINKS_SNAP_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/snap/(\d+)/?$")
 _LINKS_EDIT_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/(\d+)/(edit|delete)/?$")
 _LINKS_CATS_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/cats/?$")
+_LINKS_LEARNED_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/learned/?$")
 
 
 def _kg_filter_params(y: str, m: str, d: str,
@@ -281,6 +282,11 @@ class Handler(SimpleHTTPRequestHandler):
         mls = _LINKS_SNAP_RE.match(parsed.path)
         if mls:
             self._handle_links_snap(mls.group(1), int(mls.group(2)))
+            return
+        mll = _LINKS_LEARNED_RE.match(parsed.path)
+        if mll:
+            self._handle_links_learned(
+                mll.group(1), (parse_qs(parsed.query).get("name") or [""])[0])
             return
         m = _ASK_GET_RE.match(self.path)
         if m:
@@ -476,19 +482,66 @@ class Handler(SimpleHTTPRequestHandler):
             if not path or not path.is_file():
                 self.send_error(404, "no copy")
                 return
-            data = path.read_bytes()
         except Exception as e:
             log.exception("links snap failed")
             self.send_error(500, f"read failed: {e}")
             return
-        ctype = ("application/pdf" if path.suffix == ".pdf"
-                 else "text/plain; charset=utf-8")
-        self.send_response(200)
-        self.send_header("content-type", ctype)
-        self.send_header("content-disposition", "inline")
-        self.send_header("content-length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        name = (row.get("file_name") or "") or path.name
+        if path.suffix == ".md" and not row.get("file_name"):
+            self._send_file(path, name, "text/plain; charset=utf-8")
+        else:
+            self._send_file(path, name)
+
+    def _handle_links_learned(self, token: str, name: str):
+        """Raw copy of a file a learning pipeline received (data/files).
+        Name → basename only (bookmarks.learned_file)."""
+        if not _TOKEN or not _eq(token, _TOKEN):
+            self.send_error(403, "forbidden")
+            return
+        try:
+            from ..store import bookmarks
+            path = bookmarks.learned_file(unquote(name))
+        except Exception as e:
+            log.exception("links learned failed")
+            self.send_error(500, f"lookup failed: {e}")
+            return
+        if not path:
+            # ASCII only: the reason phrase goes into the HTTP status line
+            # (latin-1) — a Korean one raised and dropped the connection.
+            self.send_error(404, "original file no longer kept")
+            return
+        self._send_file(path, path.name)
+
+    def _send_file(self, path: Path, name: str, ctype: str | None = None):
+        """Stream a file: PDFs / images / text open in the browser, the
+        rest download under their original (UTF-8) name."""
+        import mimetypes
+        from urllib.parse import quote as _q
+        ctype = ctype or mimetypes.guess_type(name)[0] \
+            or "application/octet-stream"
+        inline = ctype.startswith(("image/", "text/")) or ctype == "application/pdf"
+        if ctype.startswith("text/") and "charset" not in ctype:
+            ctype += "; charset=utf-8"
+        try:
+            size = path.stat().st_size
+            self.send_response(200)
+            self.send_header("content-type", ctype)
+            self.send_header(
+                "content-disposition",
+                f"{'inline' if inline else 'attachment'}; "
+                f"filename*=UTF-8''{_q(name)}")
+            self.send_header("content-length", str(size))
+            self.end_headers()
+            with open(path, "rb") as f:
+                while True:
+                    chunk = f.read(1 << 20)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            log.exception("file send failed: %s", path)
 
     def _handle_links_cats(self, token: str):
         """POST /<token>/links/cats {action: add|rename|delete, name, new}
