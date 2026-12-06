@@ -96,38 +96,10 @@ TYPE: recall
 Q: ...
 A: ...
 TYPE: concept
-===CATEGORY===
-종목
 
 질문은 3~5개. recall/concept/application 유형을 섞고, 답은 노트 본문으로
 검증 가능해야 한다. NOTE 본문 안에는 ===마커=== 문자열을 절대 쓰지 마라.
-CATEGORY는 노트 내용의 종류를 '종목'/'산업'/'전략'/'투자론'/'반도체'/'AI'/
-'코인'/'대학원'/'부동산'/'공부'/'그외' 중 하나로만 적는다. 우선순위(위에서부터 먼저 적용):
-- 종목 = 개별 기업/종목에 대한 투자·실적 분석. 반도체 회사를 포함해
-  특정 회사를 분석하는 자료면 기술 내용이 많아도 투자/실적 관점이
-  핵심이면 '종목'이다(반도체·AI보다 우선).
-- 산업 = 특정 기업이 아닌 산업/섹터 전체의 동향·전망 (반도체는 아래
-  '반도체' 카테고리가 우선 — 반도체 산업 동향도 '반도체'로).
-- 전략 = 특정 종목·산업이 아닌 투자/매매 전략·방법론·포트폴리오 구성·
-  퀀트 모델·밸류에이션 기법. '어떻게 사고팔/운용할 것인가'라는 실행
-  방법이 핵심이면 전략이다(투자론보다 우선).
-- 투자론 = 실행 방법이 아니라 투자의 이론·원칙·철학을 다루는 자료.
-  가치투자/성장투자 같은 사조, 시장 효율성·리스크·자산배분 이론,
-  행동재무학, 투자 대가의 사고방식·투자 원칙, 투자 고전 해설 등.
-  바로 따라 할 매매 규칙이 아니라 '투자란 무엇이며 왜 그런가'를
-  설명하는 쪽이면 투자론이다.
-- 반도체 = 특정 기업 실적·투자 분석이 아닌, 반도체 공정·기술·산업 동향
-  자체를 다루는 자료.
-- AI = AI·머신러닝·LLM 등 인공지능 기술·산업·모델을 다루는 자료
-  (특정 회사 투자분석이 아닌 것).
-- 코인 = 암호화폐·비트코인·이더리움·스테이블코인·블록체인·크립토 시장을
-  다루는 자료.
-- 대학원 = 본인의 대학원 수업·연구·논문 관련 자료.
-- 부동산 = 부동산 시장·정책·매매/전세/청약 등 부동산 관련 자료.
-- 공부 = 위 어디에도 안 속하는, 특정 기업·투자와 무관한 순수 지식·기술·
-  과학·학문 학습.
-- 그외 = 일반 거시경제·통화·정책·통계 등 위 열 어디에도 안 맞는 것.
-단어 하나만, 설명 없이."""
+"""
 
 _SYSTEM = _PRINCIPLES + _FORMAT_NORMAL
 
@@ -165,8 +137,6 @@ TYPE: recall
 Q: ...
 A: ...
 TYPE: concept
-===CATEGORY===
-종목
 """
 
 _SYSTEM_BOOK = _PRINCIPLES + _FORMAT_BOOK
@@ -335,96 +305,6 @@ def _sanitize_mermaid_ex(md: str) -> tuple[str, bool]:
 
 _MARKER_RE = re.compile(r"(?m)^===(TITLE|NOTE|QUESTIONS|CATEGORY)===\s*$")
 
-# Order matters: _norm_cat() substring-matches in sequence, so 전략 must
-# stay ahead of 투자론 — a model answer of "투자전략" then resolves to 전략,
-# while a bare "투자론" falls through to 투자론 (neither is a substring of
-# the other). 스터디 is deliberately absent: it is the one manual-only
-# bucket, curated from the dashboard (2026-08-26).
-_CATS = ("종목", "산업", "전략", "투자론", "반도체", "AI", "코인", "대학원",
-        "부동산", "공부", "그외")
-
-
-def _norm_cat(raw: str) -> str:
-    """Coerce model output to one of the three categories; default 그외."""
-    s = (raw or "").strip()
-    for cat in _CATS:
-        if cat in s:
-            return cat
-    return "그외"
-
-
-async def _owner_examples() -> str:
-    """Up to 40 notes the owner re-filed by hand, as "제목 → 종류" lines,
-    appended to the END of the classifier/synth system prompt.
-
-    The owner corrects many auto-categories (2026-12-06). More rules made
-    note prompts worse before (AGENTS.md: 「LLM 프롬프트는 규칙을 더할수록
-    나빠질 수 있다」), so this adds EXAMPLES of their own choices instead.
-    Appended last so the long fixed prefix stays prompt-cacheable.
-    스터디 is manual-only (_norm_cat can't return it), so it is skipped.
-    Any failure → '' (classification proceeds exactly as before)."""
-    try:
-        from . import store
-        rows = await asyncio.to_thread(store.owner_category_examples, 40)
-    except Exception:
-        log.warning("owner category examples unavailable", exc_info=True)
-        return ""
-    lines = [f"- {t[:80]} → {c}" for t, c in rows if c in _CATS]
-    if not lines:
-        return ""
-    return ("\n\n[사용자가 직접 고친 종류 — 정답 예시]\n"
-            "아래는 사용자가 자동 분류를 직접 바로잡은 노트들이다. 위 설명과 "
-            "어긋나 보여도 비슷한 자료는 이 예시의 기준을 따른다.\n"
-            + "\n".join(lines))
-
-
-async def classify_category(title: str, text: str) -> str:
-    """Cheap Flash-Lite classification for backfilling notes that predate
-    the category field (new notes get it inline from synthesize()). One
-    word: 종목 / 산업 / 전략 / 투자론 / 반도체 / AI / 코인 / 대학원 /
-    부동산 / 공부 / 그외."""
-    body = (text or "").strip()[:3000]
-    if not body:
-        return "그외"
-    system = (
-        "학습 노트의 종류를 한 단어로만 답하라: "
-        "종목 / 산업 / 전략 / 투자론 / 반도체 / AI / 코인 / 대학원 / "
-        "공부 / 부동산 / 그외.\n"
-        "- 종목 = 개별 기업/종목에 대한 투자·실적 분석. 반도체 회사를 포함해 "
-        "특정 회사를 분석하는 자료면 기술 내용이 많아도 투자/실적 관점이 "
-        "핵심이면 종목(반도체·AI보다 우선).\n"
-        "- 산업 = 특정 기업이 아닌 산업/섹터 전체의 동향·전망(반도체 산업은 "
-        "'반도체'가 우선).\n"
-        "- 전략 = 특정 종목·산업이 아닌 투자/매매 전략·방법론·포트폴리오 "
-        "구성·퀀트 모델·밸류에이션 기법. '어떻게 사고팔/운용할 것인가'라는 "
-        "실행 방법이 핵심이면 전략(투자론보다 우선).\n"
-        "- 투자론 = 실행 방법이 아니라 투자의 이론·원칙·철학. 가치/성장투자 "
-        "같은 사조, 시장 효율성·리스크·자산배분 이론, 행동재무학, 투자 "
-        "대가의 사고방식·원칙, 투자 고전 해설. 따라 할 매매 규칙이 아니라 "
-        "'투자란 무엇이며 왜 그런가'를 설명하면 투자론.\n"
-        "- 반도체 = 특정 기업 실적/투자 분석이 아닌, 반도체 공정·기술·산업 "
-        "동향 자체를 다루는 자료.\n"
-        "- AI = AI·머신러닝·LLM 등 인공지능 기술·산업·모델을 다루는 자료 "
-        "(특정 회사 투자분석이 아닌 것).\n"
-        "- 코인 = 암호화폐·비트코인·이더리움·스테이블코인·블록체인·크립토 "
-        "시장을 다루는 자료.\n"
-        "- 대학원 = 본인의 대학원 수업·연구·논문 관련 자료.\n"
-        "- 부동산 = 부동산 시장·정책·매매/전세/청약 등 부동산 관련 자료.\n"
-        "- 공부 = 위 어디에도 안 속하는, 특정 기업·투자와 무관한 순수 지식·"
-        "기술·과학·학문 학습.\n"
-        "- 그외 = 일반 거시경제·통화·정책·통계 등 위 열 어디에도 안 맞는 것.\n"
-        "다른 말 없이 단어 하나만.") + await _owner_examples()
-    user = f"[제목] {title}\n[본문 일부]\n{body}"
-    try:
-        out = await gemini.complete(
-            config.SUMMARY_MODEL, system, user,
-            max_tokens=8, temperature=0.0, purpose="note_classify")
-    except Exception as e:
-        log.warning("note classify failed: %s", str(e)[:120])
-        return "그외"
-    return _norm_cat(out)
-
-
 def _split_sections(raw: str) -> dict[str, str]:
     parts = _MARKER_RE.split(raw)
     out: dict[str, str] = {}
@@ -473,8 +353,7 @@ async def synthesize(source_type: str, source_ref: str, raw_text: str,
         + "[본문]\n" + body
     )
     t0 = time.monotonic()
-    system = (_SYSTEM_BOOK if mode == "book" else _SYSTEM) + \
-        await _owner_examples()
+    system = _SYSTEM_BOOK if mode == "book" else _SYSTEM
 
     async def _attempt(temp: float):
         """One full pass — call, split, sanitize. Returns
@@ -553,7 +432,9 @@ async def synthesize(source_type: str, source_ref: str, raw_text: str,
         "source_ref": source_ref,
         "md": header + note_md + "\n",
         "questions": _parse_questions(sections.get("QUESTIONS", "")),
-        "category": _norm_cat(sections.get("CATEGORY", "")),
+        # No auto-classification (owner 2026-12-06: "자동분류 지워,
+        # 내가 직접 할게") — every new note starts in 미분류.
+        "category": "미분류",
         "cost_krw": cost_krw,
         "gen_seconds": gen_seconds,
         "mode": mode,

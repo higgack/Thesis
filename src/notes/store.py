@@ -206,7 +206,7 @@ def save_note(note: dict) -> str:
              note.get("source_ref"), str(md_path), now, now,
              float(note.get("cost_krw") or 0.0),
              float(note.get("gen_seconds") or 0.0),
-             note.get("category") or "그외",
+             note.get("category") or "미분류",
              note.get("content_hash") or None,
              note.get("mode") or "normal"),
         )
@@ -413,38 +413,13 @@ def set_read(note_id: str, is_read: bool) -> None:
 
 
 def notes_missing_category() -> list[dict]:
-    """Notes with no category yet — fed to the one-time LLM backfill."""
+    """Notes with no category yet — set to 미분류 at boot (no LLM)."""
     init_db()
     with _conn() as c:
         rows = c.execute(
             "SELECT id,title,md_path FROM notes "
             "WHERE category IS NULL OR category=''").fetchall()
     return [dict(r) for r in rows]
-
-
-def notes_for_reclass() -> list[dict]:
-    """Notes eligible for a full LLM re-classification (classifier prompt
-    improved). Excludes manual overrides (category_locked=1) so the user's
-    hand-set categories survive a version bump."""
-    init_db()
-    with _conn() as c:
-        rows = c.execute(
-            "SELECT id,title,md_path FROM notes "
-            "WHERE COALESCE(category_locked,0)=0").fetchall()
-    return [dict(r) for r in rows]
-
-
-def owner_category_examples(limit: int = 40) -> list[tuple[str, str]]:
-    """(title, category) of notes whose category the OWNER set by hand
-    (category_locked=1), newest first — fed to the classifier as examples
-    so it follows the owner's own sorting (2026-12-06)."""
-    init_db()
-    with _conn() as c:
-        rows = c.execute(
-            "SELECT title, category FROM notes "
-            "WHERE COALESCE(category_locked,0)=1 AND COALESCE(category,'')<>'' "
-            "ORDER BY updated DESC LIMIT ?", (limit,)).fetchall()
-    return [(r[0] or "", r[1]) for r in rows if r[0]]
 
 
 def due_notes(on: date | None = None) -> list[dict]:

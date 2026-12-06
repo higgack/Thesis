@@ -316,6 +316,8 @@ border:1px solid rgba(59,130,246,.4)}
 border:1px solid rgba(202,138,4,.4)}
 .cat-그외{background:rgba(148,163,184,.15);color:var(--muted);
 border:1px solid var(--border)}
+.cat-미분류{background:var(--panel);color:var(--muted);
+border:1px dashed var(--border)}
 [data-theme=dark] .cat-종목{color:#34d399}
 [data-theme=dark] .cat-산업{color:#22d3ee}
 [data-theme=dark] .cat-전략{color:#818cf8}
@@ -826,7 +828,7 @@ _INDEX_JS = r"""
   // 종류별 manual override: click the badge to cycle through all cats.
   // Optimistic update; POST locks it server-side so auto-reclassify
   // won't overwrite. Revert on failure.
-  var CATS = ['종목','산업','전략','투자론','스터디','반도체','AI','코인','공부','대학원','부동산','그외'];
+  var CATS = ['미분류','종목','산업','전략','투자론','스터디','반도체','AI','코인','공부','대학원','부동산','그외'];
   function setCat(row, badge, cat){
     row.dataset.cat = cat;
     badge.textContent = cat;
@@ -861,7 +863,7 @@ _INDEX_JS = r"""
       var wasOpenHere = catMenu && catMenu._badge === badge;
       closeCatMenu();
       if (wasOpenHere) return;
-      var prev = row.dataset.cat || '그외';
+      var prev = row.dataset.cat || '미분류';
       catMenu = document.createElement('div');
       catMenu.className = 'catmenu';
       catMenu._badge = badge;
@@ -1012,7 +1014,7 @@ def _render_index(token: str, notes: list[dict],
         if _is_unknown_type(_stype):
             unknown_types[_stype.lower()] = unknown_types.get(
                 _stype.lower(), 0) + 1
-        cat = (n.get("category") or "").strip() or "그외"
+        cat = (n.get("category") or "").strip() or "미분류"
         imp = 1 if n.get("important") else 0
         rd = 1 if n.get("is_read") else 0
         _memo_txt = (_nmemos.get(str(n["id"])) or "").strip()
@@ -1088,6 +1090,7 @@ def _render_index(token: str, notes: list[dict],
         "<button class='fbtn ftype' data-type='유튜브'>▶ 유튜브</button></div>",
         "<div class='fbar'><span class='flabel'>종류별</span>"
         "<button class='fbtn fcat active' data-cat='all'>전체</button>"
+        "<button class='fbtn fcat' data-cat='미분류'>📥 미분류</button>"
         "<button class='fbtn fcat' data-cat='종목'>📈 종목</button>"
         "<button class='fbtn fcat' data-cat='산업'>🏭 산업</button>"
         "<button class='fbtn fcat' data-cat='전략'>♟ 전략</button>"

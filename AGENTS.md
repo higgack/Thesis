@@ -764,11 +764,14 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   notes buckets on 2026-12-06 and does not use #tags. A link lands in
   미분류 and is filed on the dashboard (per-row dropdown, or ☐ multi-select
   + bottom bar). No LLM classifier/titler (saving = ₩0).
-- Study-note categories: the badge opens a pick-one menu (it used to step
-  one category per click). The owner's hand-set picks (category_locked,
-  newest 40) are appended as examples to the note synth/classify prompts
-  (`synth._owner_examples`) — examples, not more rules. Check new notes'
-  categories after changing it.
+- Study-note categories: NO auto-classification (owner 2026-12-06: "자동분류
+  지워, 내가 직접 할게"). The synth prompt no longer asks for a CATEGORY,
+  every new note is saved as 미분류, and the boot job only fills an empty
+  category with 미분류 (₩0) — the LLM classifier, its version-gated
+  re-classify-all pass and the owner-examples append were removed. The
+  owner files notes from the dashboard badge (pick-one menu; 📥 미분류
+  filter). The 🔖 links stay the same way: a short-lived LLM auto-filer was
+  written and dropped the same day for cost. Don't re-add either unasked.
 - Files posted to the 🔖 channel are NOT copied to the VM (owner,
   2026-12-06, cost): the Telegram post is the original and the row keeps
   its t.me link (`tg_link`), which the dashboard opens. Rows from 728e099

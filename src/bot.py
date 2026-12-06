@@ -2582,6 +2582,7 @@ WIKI_ENABLED=0(Chroma/meta.db 안 건드려 끄면 기존 RAG 그대로) · 상�
 텍스트)를 올리면 봇이 <b>노트 형태로 재구성</b>(요약 아님: 한 줄 요지·개념
 지도(Mermaid)·정리·표·수식·핵심용어)해서 대시보드에 쌓는다. 매일 알아서 읽어
 되새김질하는 용도. 노트당 flash 합성 ~₩수(파싱 무료, OCR 페이지만 유료).
+자동 분류는 없다 — 새 노트는 <b>미분류</b>로 들어오고 대시보드 종류 배지로 직접 옮긴다.
 채널에서 /notes_guide 입력 시 사용법을 채널에 게시(핀 고정용).
 
 <b>명령어</b>
@@ -15769,78 +15770,24 @@ def main():
             _startup_smoke, when=180, name="startup_smoke",
         )
 
-        # One-shot: backfill/refresh 종류별 category
-        # (주식/반도체/AI/대학원/공부/그외).
-        # New notes get it inline from synth. Notes missing a category are
-        # always classified. _NOTES_CAT_VERSION gates a *full* re-classify:
-        # bump it whenever the classifier prompt changes and every note is
-        # re-classified once on the next boot (cheap Flash-Lite, one call
-        # each), then a marker file suppresses repeats.
-        # v3: 주식=종목/회사분석 중심, 부동산·거시→그외
-        # v4: 반도체/AI/대학원 3개 카테고리 추가 (2026-07-24)
-        # v5: 주식 삭제 → 종목/산업/전략/마인드 4개로 세분화 (2026-07-24)
-        # v6: 부동산 카테고리 분리 (그외에서 독립) (2026-07-24)
-        # v7: 마인드/대학원 삭제 → 종목/산업/전략/스터디/반도체/AI/공부/
-        #     부동산/그외 9종 체계로 정리 (2026-07-24)
-        # v8: 대학원 복원(실수로 삭제) — 종목/산업/전략/스터디/반도체/AI/
-        #     공부/대학원/부동산/그외 10종, 대학원은 공부 뒤 배치 (2026-07-24)
-        # 2026-08-26: 투자론 추가 — 새 노트는 synth가 바로 분류하지만
-        #     _NOTES_CAT_VERSION은 8에 그대로 둔다. 사용자 요청이 "백필하지
-        #     말라"였고, 9로 올리면 기존 노트 1,200여 개가 전부 재분류돼
-        #     (Flash-Lite 호출 1,200회 + 경계가 미묘한 기존 분류가 흔들림)
-        #     원하지 않는 이동이 생긴다. 기존 노트는 대시보드 배지 클릭으로
-        #     직접 옮기면 되고, 그 수동 선택은 category_locked=1이라 나중에
-        #     누가 버전을 올려도 보존된다. 분류기 프롬프트가 바뀌었다고
-        #     반사적으로 여기를 올리지 말 것.
-        _NOTES_CAT_VERSION = 8
+        # One-shot: a note with no 종류별 category goes to 미분류 (₩0).
+        # The LLM classifier and its version-gated "re-classify every
+        # note" pass were removed 2026-12-06 (owner: "자동분류 지워, 내가
+        # 직접 할게") — new notes start in 미분류 and the owner files them
+        # from the dashboard badge. Don't bring an LLM pass back here.
         async def _notes_category_backfill(_ctx):
             try:
-                import json as _json
-                from pathlib import Path as _P
-                from .notes import store as _nstore, synth as _nsynth
-                marker = config.DATA_DIR / "notes_cat_version.json"
-                cur = 0
-                try:
-                    cur = int(_json.loads(
-                        marker.read_text(encoding="utf-8")).get("v", 0))
-                except Exception:
-                    cur = 0
-                if cur < _NOTES_CAT_VERSION:
-                    # Classifier improved → re-classify all EXCEPT manual
-                    # overrides (category_locked) so user picks survive.
-                    targets = await asyncio.to_thread(
-                        _nstore.notes_for_reclass)
-                    mode = "reclassify-all"
-                else:
-                    targets = await asyncio.to_thread(
-                        _nstore.notes_missing_category)  # fill gaps only
-                    mode = "fill-missing"
+                from .notes import store as _nstore
+                targets = await asyncio.to_thread(
+                    _nstore.notes_missing_category)
                 for m in targets:
-                    md = ""
-                    try:
-                        # Off the loop: sqlite + file reads here ran on the
-                        # event loop for every note in a reclassify pass.
-                        md = await asyncio.to_thread(
-                            _P(m["md_path"]).read_text, encoding="utf-8")
-                    except Exception:
-                        pass
-                    cat = await _nsynth.classify_category(
-                        m.get("title") or "", md)
                     await asyncio.to_thread(
-                        _nstore.set_category, m["id"], cat)
+                        _nstore.set_category, m["id"], "미분류")
                 if targets:
-                    log.info("notes category backfill (%s): %d note(s)",
-                             mode, len(targets))
-                if cur < _NOTES_CAT_VERSION:
-                    try:
-                        tmp = marker.with_suffix(".tmp")
-                        tmp.write_text(_json.dumps({"v": _NOTES_CAT_VERSION}),
-                                       encoding="utf-8")
-                        os.replace(tmp, marker)
-                    except Exception:
-                        log.warning("notes cat version marker write failed")
+                    log.info("notes category fill → 미분류: %d note(s)",
+                             len(targets))
             except Exception:
-                log.exception("notes category backfill failed (non-fatal)")
+                log.exception("notes category fill failed (non-fatal)")
         app.job_queue.run_once(
             _notes_category_backfill, when=90, name="notes_category_backfill",
         )
