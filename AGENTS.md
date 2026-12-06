@@ -747,9 +747,11 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   (PDF OCR, YouTube transcription) and the OpenDART cap. Don't drop them.
 - Binding: `/links_bind` posted in the channel → owner confirms in DM →
   `data/bookmarks_channel.json`. `.env LINKS_CHANNEL_ID` overrides.
-- `/links` and the dashboard 🔖 Links page merge 🔖 + notes + RAG URLs
-  (read-only on notes.db/meta.db, dedup by `url_key`). The page is a shell
-  fed by the server's `/links/api` — RAG URLs are too many to embed.
+- `/links` and the dashboard 🔖 Links page list 🔖 items ONLY (owner
+  2026-12-06: notes/RAG-only items must not appear). A saved item that
+  was also sent to notes/RAG gets 📝/🧠 via `_learned_map()` (read-only on
+  notes.db/meta.db, keyed by `url_key` / "file:<name>", cached by row
+  count + newest timestamp). The page is a shell fed by `/links/api`.
 - Retry job `bookmark_copy_retry` (30 min, ≤3 attempts) only edits the
   original channel reply; it never sends a new message.
 - Categories are the OWNER's own (`cats` table; dashboard ＋/rename/delete,
@@ -766,19 +768,17 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   2026-12-06, cost): the Telegram post is the original and the row keeps
   its t.me link (`tg_link`), which the dashboard opens. Rows from 728e099
   (download version) keep `data/bookmarks/files/…` and still open from it;
-  that dir stays out of the daily backup. Learned
-  files (notes source_ref = file name, RAG source = `tg-doc:<uid>:<name>`)
-  are listed too and open from `data/files` while it still exists — the
-  90-day `FILES_RETENTION_DAYS` prune stays on (owner's call 2026-12-06:
-  only must-keep originals go to 🔖).
+  that dir stays out of the daily backup. Learned files (notes source_ref
+  = file name, RAG source = `tg-doc:<uid>:<name>`) only link to a saved
+  file by name; the 90-day `FILES_RETENTION_DAYS` prune stays on.
 - Start cut-off: `settings.since` in bookmarks.db is pinned on the first
   boot of the version that added it (owner 2026-12-06: start fresh). The
-  Links page and /links hide every 🔖/note/RAG item created before it —
+  Links page and /links hide every 🔖 item created before it —
   hidden, never deleted. Show all again: set it to ''. Timestamps are
   normalised to KST first (meta.db stores naive UTC).
-- Auto-stash: a 학습노트-channel link whose page can't be read is saved
-  here (#학습실패). RAG-channel failures are NOT stashed — owner's call,
-  too many (auto-forwarded digests).
+- Nothing enters the 🔖 archive automatically — only what the owner posts
+  to its channel. A notes-failure auto-stash existed briefly and was
+  removed the same day (owner: it doesn't fit the channel's purpose).
 
 ## Study notes (`src/notes/`, 체화 channel)
 

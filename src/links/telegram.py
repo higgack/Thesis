@@ -64,18 +64,19 @@ _LINKS_GUIDE_TEXT = """🔖 <b>링크 보관함 사용법</b>
 • 옮기기: 줄마다 드롭다운, 또는 ☐ 여러 개 체크 → 아래 막대에서 한꺼번에.
 • ✏ 제목 · ✏ 메모 · ★ 중요 · 🗑 보관함에서 삭제.
 • 검색창: 제목·주소·메모. 영문은 단어 앞부분 기준이라 "SEA"가 research에는
-  안 걸림. 출처(🔖·📝·🧠)·종류(유튜브·노션·PDF·파일…) 필터.
-• 학습노트·RAG로 보낸 링크·파일도 같은 목록에 📝·🧠로 함께 보인다(같은 것은
-  한 줄). 단, 그쪽 파일 원본은 남아 있는 동안만 열린다(RAG 원본은 90일 뒤
-  자동 삭제) — 꼭 남길 파일은 여기 채널에 올릴 것.
+  안 걸림. 종류(유튜브·노션·PDF·파일…) 필터.
+• <b>여기 채널에 올린 것만</b> 목록에 나온다. 같은 링크·파일을 학습노트·RAG
+  채널에도 올렸다면 📝·🧠 표시로 연결되고(📝 누르면 그 노트로), "학습노트에도
+  있는 것 / RAG에도 있는 것" 필터로 골라 볼 수 있다. 학습노트·RAG에만 올린
+  것은 여기 나오지 않는다.
 
-<b>6. 자동으로 들어오는 것</b>
-학습노트 채널에 올린 링크를 봇이 못 읽으면 그 링크가 자동으로 여기
-(미분류, #학습실패)에 보관된다. RAG 채널 실패는 양이 많아 넣지 않는다.
+<b>6. 자동으로 들어오는 것 — 없음</b>
+여기에는 내가 이 채널에 직접 올린 것만 들어온다. 학습노트·RAG 채널에서
+실패한 링크도 자동으로 옮겨오지 않는다 — 원본이 꼭 필요하면 여기 다시 올릴 것.
 
 <b>7. 명령어</b>
 • /links — 보관함 개수 + 최근 15개
-• /links &lt;검색어&gt; — 보관함·학습노트·RAG의 원문 링크를 한 번에 찾기
+• /links &lt;검색어&gt; — 보관함에서 찾기(제목·주소·메모)
 • /links_guide — 이 설명서 (보관함 채널에서 /help 를 쳐도 나옴)
 • /links_bind — 채널 연결(채널 안에서 입력)
 
@@ -315,31 +316,6 @@ async def handle_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         _spawn(_finish(todo, msg.chat.id, reply_id, ctx.bot))
 
 
-async def stash_links(urls: list[str], *, tags: list[str] | None = None,
-                      memo: str = "") -> int:
-    """Save links into the 🔖 archive from another pipeline (e.g. a study
-    note whose page couldn't be read) and start their free copies in the
-    background. No channel reply exists for these, so nothing is edited
-    later; the dashboard shows the result. Returns links saved."""
-    from ..ingest import loaders
-    n = 0
-    for u in urls[:_MAX_URLS]:
-        row, created = await asyncio.to_thread(
-            bookmarks.add, u, tags=tags or [], memo=memo)
-        if created:
-            try:
-                pv = await loaders.fetch_link_preview(u)
-            except Exception:
-                pv = {}
-            if pv.get("title"):
-                await asyncio.to_thread(bookmarks.set_fields, row["id"],
-                                        title=pv["title"])
-        if row["archive_state"] != "ok" or row["snap_state"] != "ok":
-            _spawn(_finish([row["id"]], "", 0, None))
-        n += 1
-    return n
-
-
 async def maybe_handle_channel_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
     """Called first by bot.on_channel_post. True = handled here."""
     cid = str(msg.chat.id)
@@ -427,7 +403,7 @@ async def _search_text(q: str) -> str:
         head = (f"🔖 <b>링크 보관함</b> — {st['links']:,}개 "
                 f"(archive.org {st['archived']:,} · 본문 {st['snapped']:,})\n"
                 "찾기: <code>/links 검색어</code>"
-                " — 학습노트·RAG 링크까지 같이 찾아")
+                " — 보관함에 올린 것에서 찾아")
         if not rows:
             return head + "\n\n아직 보관한 링크가 없어." + foot
         return head + "\n\n" + "\n".join(_status_line(r) for r in rows) + foot

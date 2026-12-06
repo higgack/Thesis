@@ -614,216 +614,159 @@ def _like_clause(cols: list[str], toks: list[str]) -> tuple[str, list]:
     return " AND " + " AND ".join(parts), args
 
 
-def _learned_item(ref: str, item: dict) -> tuple[str, dict]:
-    """(dedup key, item) for a notes/RAG source: an http URL, or a bare
-    file name whose raw copy may still sit in data/files (RAG copies are
-    pruned after FILES_RETENTION_DAYS — then there is nothing to open)."""
+# The learned side (notes + RAG) is only used to LINK a saved item to its
+# note / RAG copy — never listed on its own (owner, 2026-12-06: "링크채널에만
+# 올리면 링크채널에만, 같이 올리면 연결"). Building the key→ids map means
+# normalising every learned source (~tens of thousands of RAG rows), so it
+# is cached per process and rebuilt only when either DB's row count or
+# newest timestamp moves.
+_LEARNED_CACHE: dict = {"sig": None, "map": {}}
+
+
+def _learned_key(ref: str) -> str:
+    """Dedup key for a notes source_ref / RAG source: an http URL's
+    url_key, or "file:<name>" for an uploaded file (RAG: tg-doc:<uid>:<name>)."""
+    ref = (ref or "").strip()
     if ref.startswith(("http://", "https://")):
-        item.update(url=ref, sub=ref, open=ref, kind=kind_of(ref))
-        return url_key(ref), item
-    from urllib.parse import quote
-    has = learned_file(ref) is not None
-    item.update(url="", sub=ref, kind=file_kind(ref),
-                open=f"learned?name={quote(Path(ref).name)}" if has else "")
-    return "file:" + Path(ref).name.lower(), item
+        return url_key(ref)
+    if ref.startswith("tg-doc:"):
+        ref = ref.split(":", 2)[-1]
+    elif ":" in ref or "." not in ref:
+        return ""                    # text / photo / voice refs, no file
+    return "file:" + Path(ref).name.lower()
+
+
+def _learned_map() -> dict:
+    """key → {"note_id", "doc_id", "file"}; the newest match wins."""
+    sig = []
+    try:
+        if _NOTES_DB.exists():
+            with _ro(_NOTES_DB) as c:
+                sig.append(tuple(c.execute(
+                    "SELECT COUNT(*), MAX(updated) FROM notes").fetchone()))
+        if _META_DB.exists():
+            with _ro(_META_DB) as c:
+                sig.append(tuple(c.execute(
+                    "SELECT COUNT(*), MAX(ingested_at) FROM documents"
+                ).fetchone()))
+    except sqlite3.Error:
+        log.exception("bookmarks: learned signature failed")
+        return _LEARNED_CACHE["map"]
+    if sig == _LEARNED_CACHE["sig"]:
+        return _LEARNED_CACHE["map"]
+    m: dict = {}
+    try:
+        if _META_DB.exists():
+            with _ro(_META_DB) as c:
+                for r in c.execute(
+                        "SELECT id, source FROM documents WHERE "
+                        "source LIKE 'http%' OR source LIKE 'tg-doc:%' "
+                        "ORDER BY ingested_at"):
+                    k = _learned_key(r["source"])
+                    if k:
+                        e = m.setdefault(k, {})
+                        e["doc_id"] = r["id"]
+                        if k.startswith("file:"):
+                            e["file"] = r["source"].split(":", 2)[-1]
+        if _NOTES_DB.exists():
+            with _ro(_NOTES_DB) as c:
+                for r in c.execute("SELECT id, source_ref FROM notes "
+                                   "ORDER BY updated"):
+                    k = _learned_key(r["source_ref"])
+                    if k:
+                        e = m.setdefault(k, {})
+                        e["note_id"] = r["id"]
+                        if k.startswith("file:"):
+                            e["file"] = r["source_ref"]
+    except sqlite3.Error:
+        log.exception("bookmarks: learned map failed")
+        return _LEARNED_CACHE["map"]
+    _LEARNED_CACHE.update(sig=sig, map=m)
+    return m
 
 
 def search_all(q: str = "", *, src: str = "all", kind: str = "",
                category: str = "", important_only: bool = False,
-               offset: int = 0,
-               limit: int = 100) -> dict:
-    """One list over 🔖 links + 학습노트 + RAG, deduped by url_key.
+               offset: int = 0, limit: int = 100) -> dict:
+    """The Links page / /links list: 🔖 saved items ONLY, each linked to
+    its 학습노트 / RAG copy when the same page or file was also sent there
+    (srcs gains "note"/"rag"). src="note"/"rag" narrows to saved items
+    that ARE also in notes / RAG.
 
-    Returns {"items": [...], "total": N, "has_more": bool,
-    "counts": {"bm": a, "note": b, "rag": c}}. With no query, `total`
-    sums the three sources and can over-count pages present in several
-    of them (the UI labels it 약)."""
+    Returns {"items", "total", "has_more", "counts": {bm, note, rag},
+    "cats"} — counts.note/rag = saved items also in notes / RAG."""
     toks, ok = _matcher(q)
     offset = max(0, int(offset))
     limit = max(1, min(500, int(limit)))
-    # Without a query each source only needs its newest offset+limit rows
-    # (merged by date afterwards); with one, filtering happens in Python
-    # so pull a generous candidate set.
-    cap = 3000 if (toks or kind) else offset + limit + 50
-    want = {"bm", "note", "rag"} if src in ("", "all") else {src}
-    if category:
-        # Categories belong to 🔖 links only — notes have their own
-        # buckets and RAG documents none.
-        want &= {"bm"}
-    merged: dict[str, dict] = {}
-    counts = {"bm": 0, "note": 0, "rag": 0}
     try:
         cut = since()
     except sqlite3.Error:
         cut = ""
-
-    def _put(key: str, item: dict, which: str) -> None:
-        cur = merged.get(key)
-        if cur is None:
-            item["srcs"] = [which]
-            merged[key] = item
-            return
-        if which not in cur["srcs"]:
-            cur["srcs"].append(which)
-        for f in ("note_id", "doc_id", "category", "bm", "open", "tg"):
-            if item.get(f) and not cur.get(f):
-                cur[f] = item[f]
-        # A saved link's own title wins; an empty one is filled from
-        # whichever source knows the page.
-        if (which == "bm" and item["title"]) or not cur["title"]:
-            cur["title"] = item["title"] or cur["title"]
-        cur["date"] = max(cur["date"], item["date"])
-
-    # 🔖 saved links
-    if "bm" in want:
-        try:
-            with _conn() as c:
-                w, a = _like_clause(["title", "url", "tags", "memo"], toks)
-                extra, ea = "", []
-                if cut:
-                    extra += " AND created >= ?"
-                    ea.append(cut)
-                if important_only:
-                    extra += " AND important=1"
-                if category:
-                    extra += " AND category=?"
-                    ea.append(category)
-                w += extra
-                a += ea
-                if not toks:
-                    counts["bm"] = c.execute(
-                        "SELECT COUNT(*) FROM links WHERE 1=1" + extra, ea
-                    ).fetchone()[0]
-                rows = c.execute(
-                    f"SELECT * FROM links WHERE 1=1{w} "
-                    f"ORDER BY created DESC LIMIT ?", a + [cap]).fetchall()
-            for r in rows:
-                r = dict(r)
-                if toks and not ok(" ".join((r["title"], r["url"], r["tags"],
-                                             r["memo"]))):
-                    continue
-                is_file = r["url_key"].startswith("tgfile:")
-                has_copy = bool(snap_path(r) and snap_path(r).exists())
-                _put(r["url_key"], {
-                    "url": "" if is_file else r["url"],
-                    "title": r["title"] or "",
-                    "kind": r["kind"] or kind_of(r["url"]),
-                    "sub": r["file_name"] if is_file else r["url"],
-                    "open": (f"snap/{r['id']}" if has_copy else "")
-                    if is_file else r["url"],
-                    "tg": r["tg_link"] or "",
-                    "date": _kst(r["created"] or "", False),
-                    "note_id": "", "doc_id": "",
-                    "category": r["category"] or UNCAT,
-                    "bm": {k: r[k] for k in (
-                        "id", "tags", "memo", "important", "archive_url",
-                        "archive_state", "snap_state", "snap_len",
-                        "snap_file", "file_size")}
-                    | {"snap": has_copy, "is_file": is_file},
-                }, "bm")
-        except sqlite3.Error:
-            log.exception("bookmarks: links query failed")
-
-    # 📝 study notes (read-only) — skipped when the user asked for ★ only
-    if "note" in want and not important_only and _NOTES_DB.exists():
-        try:
-            with _ro(_NOTES_DB) as c:
-                w, a = _like_clause(["title", "source_ref", "category"], toks)
-                # http sources, plus uploaded files (source_ref = the bare
-                # file name; text/photo/voice refs carry a "kind:" prefix).
-                base = ("FROM notes WHERE (source_ref LIKE 'http://%' OR "
-                        "source_ref LIKE 'https://%' OR (source_ref NOT LIKE "
-                        "'%:%' AND source_ref LIKE '%_._%'))")
-                ba: list = []
-                if cut:
-                    base += " AND created >= ?"
-                    ba.append(cut)
-                a = ba + a
-                if not toks:
-                    counts["note"] = c.execute(
-                        "SELECT COUNT(*) " + base, ba).fetchone()[0]
-                rows = c.execute(
-                    f"SELECT id, title, source_ref, category, updated "
-                    f"{base}{w} ORDER BY updated DESC LIMIT ?",
-                    a + [cap]).fetchall()
-            for r in rows:
-                if toks and not ok(" ".join((r["title"] or "",
-                                             r["source_ref"] or "",
-                                             r["category"] or ""))):
-                    continue
-                ref = (r["source_ref"] or "").strip()
-                item = {"title": r["title"] or ref,
-                        "date": _kst(r["updated"] or "", False),
-                        "note_id": r["id"],
-                        "doc_id": "", "category": "", "bm": None, "tg": ""}
-                _put(*_learned_item(ref, item), "note")
-        except sqlite3.Error:
-            log.exception("bookmarks: notes query failed")
-
-    # 🧠 RAG documents (read-only)
-    if "rag" in want and not important_only and _META_DB.exists():
-        try:
-            with _ro(_META_DB) as c:
-                w, a = _like_clause(["title", "source"], toks)
-                # http sources, plus files sent to the bot (source =
-                # "tg-doc:<file_unique_id>:<file name>").
-                base = ("FROM documents WHERE (source LIKE 'http://%' OR "
-                        "source LIKE 'https://%' OR source LIKE 'tg-doc:%')")
-                ba = []
-                if cut:
-                    # meta.db stores naive UTC — compare in its own format.
-                    base += " AND ingested_at >= ?"
-                    ba.append(datetime.fromisoformat(cut).astimezone(
-                        timezone.utc).replace(tzinfo=None).isoformat())
-                a = ba + a
-                if not toks:
-                    counts["rag"] = c.execute(
-                        "SELECT COUNT(*) " + base, ba).fetchone()[0]
-                rows = c.execute(
-                    f"SELECT id, title, source, ingested_at "
-                    f"{base}{w} ORDER BY ingested_at DESC LIMIT ?",
-                    a + [cap]).fetchall()
-            for r in rows:
-                if toks and not ok(" ".join((r["title"] or "",
-                                             r["source"] or ""))):
-                    continue
-                src_ = (r["source"] or "").strip()
-                if src_.startswith("tg-doc:"):
-                    src_ = src_.split(":", 2)[-1]
-                item = {"title": r["title"] or src_,
-                        "date": _kst(r["ingested_at"] or "", True),
-                        "note_id": "",
-                        "doc_id": r["id"], "category": "", "bm": None,
-                        "tg": ""}
-                _put(*_learned_item(src_, item), "rag")
-        except sqlite3.Error:
-            log.exception("bookmarks: meta query failed")
-
-    items = list(merged.values())
-    for i in items:
-        i["title"] = i["title"] or i["sub"] or i["url"]
-    if kind:
-        items = [i for i in items if i["kind"] == kind]
-    # All dates were normalised to KST ISO above, so they sort as strings.
-    items.sort(key=lambda i: i["date"] or "", reverse=True)
-    if toks or kind:
-        total = len(items)
-        counts = {"bm": 0, "note": 0, "rag": 0}
-        for i in items:
-            for s in i["srcs"]:
-                counts[s] += 1
-    else:
-        total = sum(counts.values())
+    w, a = _like_clause(["title", "url", "tags", "memo", "file_name"], toks)
+    if cut:
+        w += " AND created >= ?"
+        a.append(cut)
+    if important_only:
+        w += " AND important=1"
+    if category:
+        w += " AND category=?"
+        a.append(category)
+    try:
+        with _conn() as c:
+            rows = [dict(r) for r in c.execute(
+                f"SELECT * FROM links WHERE 1=1{w} ORDER BY created DESC", a)]
+    except sqlite3.Error:
+        log.exception("bookmarks: links query failed")
+        rows = []
+    learned = _learned_map() if rows else {}
+    items, counts = [], {"bm": 0, "note": 0, "rag": 0}
+    for r in rows:
+        if toks and not ok(" ".join((r["title"] or "", r["url"] or "",
+                                     r["tags"] or "", r["memo"] or "",
+                                     r["file_name"] or ""))):
+            continue
+        is_file = r["url_key"].startswith("tgfile:")
+        kind_ = r["kind"] or kind_of(r["url"])
+        if kind and kind_ != kind:
+            continue
+        lk = ("file:" + Path(r["file_name"] or "").name.lower()
+              if is_file else r["url_key"])
+        hit = learned.get(lk, {})
+        srcs = ["bm"] + (["note"] if hit.get("note_id") else []) \
+            + (["rag"] if hit.get("doc_id") else [])
+        counts["bm"] += 1
+        counts["note"] += "note" in srcs
+        counts["rag"] += "rag" in srcs
+        if src in ("note", "rag") and src not in srcs:
+            continue
+        copy = snap_path(r)
+        has_copy = bool(copy and copy.exists())
+        if is_file:
+            opener = f"snap/{r['id']}" if has_copy else ""
+            if not opener and hit.get("file") and learned_file(hit["file"]):
+                from urllib.parse import quote
+                opener = f"learned?name={quote(Path(hit['file']).name)}"
+        else:
+            opener = r["url"]
+        items.append({
+            "url": "" if is_file else r["url"],
+            "title": r["title"] or (r["file_name"] if is_file else r["url"]),
+            "kind": kind_, "sub": r["file_name"] if is_file else r["url"],
+            "open": opener, "tg": r["tg_link"] or "",
+            "date": _kst(r["created"] or "", False),
+            "note_id": hit.get("note_id", ""), "doc_id": hit.get("doc_id", ""),
+            "category": r["category"] or UNCAT, "srcs": srcs,
+            "bm": {k: r[k] for k in (
+                "id", "tags", "memo", "important", "archive_url",
+                "archive_state", "snap_state", "snap_len", "snap_file",
+                "file_size")} | {"snap": has_copy, "is_file": is_file},
+        })
+    total = len(items)
     page = items[offset:offset + limit]
-    # `total` can over-count (no query → per-source sums, duplicates
-    # included), so "more" is decided from what was actually fetched:
-    # leftover merged rows, or a source holding more rows than its cap.
-    has_more = (len(items) > offset + len(page)
-                or (not (toks or kind) and any(n > cap for n in
-                                               counts.values())))
     try:
         cats = category_counts()
     except sqlite3.Error:
         cats = []
-    return {"items": page, "total": total, "has_more": has_more,
-            "counts": counts, "cats": cats}
+    return {"items": page, "total": total,
+            "has_more": offset + len(page) < total, "counts": counts,
+            "cats": cats}

@@ -296,7 +296,7 @@ function load(reset){
     j.items.forEach(function(it){ list.appendChild(row(it)); });
     st.offset += j.items.length; st.total = j.total;
     var c = j.counts;
-    cnt.textContent = (st.q || st.kind || st.cat ? '' : '약 ') + j.total.toLocaleString() +
+    cnt.textContent = j.total.toLocaleString() +
       '개 (🔖 ' + c.bm.toLocaleString() + ' · 📝 ' + c.note.toLocaleString() +
       ' · 🧠 ' + c.rag.toLocaleString() + ') · ' + st.offset.toLocaleString() + '개 표시';
     more.style.display = j.has_more ? 'block' : 'none';
@@ -403,24 +403,24 @@ def _page(token: str) -> str:
         f"<body data-token='{t}'><div class='layout'>"
         f"<header><h1>🔖 Links</h1><div class='sub'>{nav}</div></header>"
         "<div class='stats'>"
-        "<div class='card'><div class='label'>🔖 보관만 한 링크</div>"
+        "<div class='card'><div class='label'>🔖 보관한 것</div>"
         "<div class='value' id='n-bm'>–</div></div>"
-        "<div class='card'><div class='label'>📝 학습노트 링크</div>"
+        "<div class='card'><div class='label'>📝 그중 학습노트에도</div>"
         "<div class='value' id='n-note'>–</div></div>"
-        "<div class='card'><div class='label'>🧠 RAG 링크</div>"
+        "<div class='card'><div class='label'>🧠 그중 RAG에도</div>"
         "<div class='value' id='n-rag'>–</div></div></div>"
-        "<div class='help'>꼭 원본을 다시 봐야 하는 링크·파일 모음. "
-        "🔖 보관함 = 채널에 올린 것(학습 안 함 · 파일은 ✈ 텔레그램의 그 글이 원본) · "
-        "📝 학습노트 · 🧠 RAG (이 둘의 파일 원본은 남아 있는 동안만 열림).<br>"
-        "정리: ＋ 카테고리로 칸을 만들고, 미분류의 링크를 드롭다운이나 "
+        "<div class='help'>링크 보관함 채널에 올린 것만 모이는 곳 — 꼭 원본을 다시 "
+        "봐야 하는 링크·파일. 같은 것을 학습노트·RAG 채널에도 올렸다면 📝·🧠 "
+        "표시로 연결돼(그쪽에만 올린 건 여기 안 나와).<br>"
+        "정리: ＋ 카테고리로 칸을 만들고, 미분류의 항목을 드롭다운이나 "
         "☐ 여러 개 체크 → 아래 막대로 옮겨. 제목은 ✏.</div>"
         "<div class='controls'><input id='q' type='search' "
         "placeholder='제목·주소·메모 검색 (예: SEA, fmkorea)'></div>"
         "<div class='fbar' id='fsrc'>"
         "<button class='fbtn active' data-v='all'>전체</button>"
-        "<button class='fbtn' data-v='bm'>🔖 보관함</button>"
-        "<button class='fbtn' data-v='note'>📝 학습노트</button>"
-        "<button class='fbtn' data-v='rag'>🧠 RAG</button>"
+
+        "<button class='fbtn' data-v='note'>📝 학습노트에도 있는 것</button>"
+        "<button class='fbtn' data-v='rag'>🧠 RAG에도 있는 것</button>"
         "<button class='fbtn' data-v='imp'>★ 중요</button></div>"
         "<div class='fbar' id='fcat'></div><div id='cattools'></div>"
         "<div class='fbar' id='fkind'>"
