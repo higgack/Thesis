@@ -642,10 +642,13 @@ def _like_clause(cols: list[str], toks: list[str]) -> tuple[str, list]:
 
 # The learned side (notes + RAG) is only used to LINK a saved item to its
 # note / RAG copy — never listed on its own (owner, 2026-12-06: "링크채널에만
-# 올리면 링크채널에만, 같이 올리면 연결"). Building the key→ids map means
-# normalising every learned source (~tens of thousands of RAG rows), so it
-# is cached per process and rebuilt only when either DB's row count or
-# newest timestamp moves.
+# 올리면 링크채널에만, 같이 올리면 연결"). Only the saved items' own keys are
+# looked up ("wanted"). The first version built a map of EVERY learned
+# source: on the live meta.db (193,813 documents) that read the whole
+# table, summaries included, and the 200 MB dashboard container was killed
+# mid-build, so the Links page sat on "불러오는 중…" (2026-12-06). Now the
+# RAG side streams (rowid, source) from idx_docs_source alone — no summary
+# pages — and runs url_key only on rows whose host a saved item uses.
 _LEARNED_CACHE: dict = {"sig": None, "map": {}}
 
 
@@ -662,9 +665,26 @@ def _learned_key(ref: str) -> str:
     return "file:" + Path(ref).name.lower()
 
 
-def _learned_map() -> dict:
-    """key → {"note_id", "doc_id", "file"}; the newest match wins."""
-    sig = []
+def _quick_host(src: str) -> str:
+    """Cheap prefilter host for an http source, folded the way url_key
+    folds it (www. / m.blog.naver.com). Only decides whether url_key is
+    worth running; the final match is always url_key equality."""
+    h = src.split("://", 1)[-1].split("/", 1)[0]
+    h = h.split("?", 1)[0].split("#", 1)[0].lower()
+    if h.startswith("www."):
+        h = h[4:]
+    if h == "m.blog.naver.com":
+        h = h[2:]
+    return h
+
+
+def _learned_map(wanted: set[str]) -> dict:
+    """key → {"note_id", "doc_id", "file"} for the keys in `wanted` only;
+    the newest match wins."""
+    wanted = {k for k in wanted if k}
+    if not wanted:
+        return {}
+    sig = [frozenset(wanted)]
     try:
         if _NOTES_DB.exists():
             with _ro(_NOTES_DB) as c:
@@ -680,26 +700,48 @@ def _learned_map() -> dict:
         return _LEARNED_CACHE["map"]
     if sig == _LEARNED_CACHE["sig"]:
         return _LEARNED_CACHE["map"]
+    hosts = {k.split("/", 1)[0].split("?", 1)[0] for k in wanted
+             if not k.startswith(("file:", "youtube:"))}
+    want_yt = any(k.startswith("youtube:") for k in wanted)
     m: dict = {}
     try:
         if _META_DB.exists():
+            hits: dict[int, tuple[str, str]] = {}    # rowid → (key, source)
             with _ro(_META_DB) as c:
-                for r in c.execute(
-                        "SELECT id, source FROM documents WHERE "
-                        "source LIKE 'http%' OR source LIKE 'tg-doc:%' "
-                        "ORDER BY ingested_at"):
-                    k = _learned_key(r["source"])
-                    if k:
-                        e = m.setdefault(k, {})
-                        e["doc_id"] = r["id"]
-                        if k.startswith("file:"):
-                            e["file"] = r["source"].split(":", 2)[-1]
+                # Two source ranges = two covering scans of idx_docs_source
+                # (rowid + source live in the index). LIKE 'http%' could not
+                # use it (case-insensitive) and read every table page.
+                for lo, hi in (("http", "httq"), ("tg-doc:", "tg-doc;")):
+                    for rid, src in c.execute(
+                            "SELECT rowid, source FROM documents "
+                            "WHERE source >= ? AND source < ?", (lo, hi)):
+                        if lo == "http":
+                            if not (_quick_host(src) in hosts
+                                    or (want_yt and "youtu" in src)):
+                                continue
+                        k = _learned_key(src)
+                        if k in wanted:
+                            hits[rid] = (k, src)
+                ids = list(hits)
+                rows = []
+                for i in range(0, len(ids), 500):
+                    part = ids[i:i + 500]
+                    rows += c.execute(
+                        "SELECT rowid, id, ingested_at FROM documents "
+                        "WHERE rowid IN (%s)" % ",".join("?" * len(part)),
+                        part).fetchall()
+            for rid, doc_id, _ts in sorted(rows, key=lambda r: (r[2] or "", r[0])):
+                k, src = hits[rid]
+                e = m.setdefault(k, {})
+                e["doc_id"] = doc_id
+                if k.startswith("file:"):
+                    e["file"] = src.split(":", 2)[-1]
         if _NOTES_DB.exists():
             with _ro(_NOTES_DB) as c:
                 for r in c.execute("SELECT id, source_ref FROM notes "
                                    "ORDER BY updated"):
                     k = _learned_key(r["source_ref"])
-                    if k:
+                    if k in wanted:
                         e = m.setdefault(k, {})
                         e["note_id"] = r["id"]
                         if k.startswith("file:"):
@@ -709,6 +751,13 @@ def _learned_map() -> dict:
         return _LEARNED_CACHE["map"]
     _LEARNED_CACHE.update(sig=sig, map=m)
     return m
+
+
+def _row_learned_key(r: dict) -> str:
+    """The key a saved 🔖 row is looked up under in _learned_map."""
+    if (r["url_key"] or "").startswith("tgfile:"):
+        return "file:" + Path(r["file_name"] or "").name.lower()
+    return r["url_key"]
 
 
 def search_all(q: str = "", *, src: str = "all", kind: str = "",
@@ -747,7 +796,7 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
     except sqlite3.Error:
         log.exception("bookmarks: links query failed")
         rows = []
-    learned = _learned_map() if rows else {}
+    learned = _learned_map({_row_learned_key(r) for r in rows})
     items, counts = [], {"bm": 0, "note": 0, "rag": 0}
     for r in rows:
         if toks and not ok(" ".join((r["title"] or "", r["url"] or "",
@@ -758,9 +807,7 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
         kind_ = r["kind"] or kind_of(r["url"])
         if kind and kind_ != kind:
             continue
-        lk = ("file:" + Path(r["file_name"] or "").name.lower()
-              if is_file else r["url_key"])
-        hit = learned.get(lk, {})
+        hit = learned.get(_row_learned_key(r), {})
         srcs = ["bm"] + (["note"] if hit.get("note_id") else []) \
             + (["rag"] if hit.get("doc_id") else [])
         counts["bm"] += 1
