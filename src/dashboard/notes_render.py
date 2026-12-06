@@ -196,6 +196,13 @@ word-break:break-word;background:rgba(16,185,129,.08);
 border:1px solid rgba(16,185,129,.35);border-radius:8px}
 mark.kw{background:#fef08a;color:inherit;padding:0 2px;border-radius:2px}
 [data-theme=dark] mark.kw{background:#fbbf24;color:#0f172a}
+.catmenu{position:absolute;z-index:50;display:grid;
+grid-template-columns:repeat(3,auto);gap:6px;padding:10px;
+background:var(--panel);border:1px solid var(--border);border-radius:10px;
+box-shadow:0 6px 20px rgba(0,0,0,.18)}
+.catmenu .cat{cursor:pointer;border:1px solid transparent;font:inherit;
+font-size:12.5px;padding:4px 10px}
+.catmenu .cat.cur{border-color:var(--accent)}
 .ndel{cursor:pointer;background:rgba(148,163,184,.18);
 border:1px solid rgba(148,163,184,.32);color:var(--muted);font-size:15px;
 line-height:1;padding:5px 9px;border-radius:8px;transition:.12s}
@@ -826,19 +833,55 @@ _INDEX_JS = r"""
     badge.className = 'cat cat-'+cat;
     applyFilter();
   }
+  // Click the badge → pick from a menu (2026-12-06). It used to step to
+  // the NEXT category per click, so a wrong auto-category cost up to 11
+  // clicks to fix — the owner fixes many, so one click + one pick now.
+  var catMenu = null;
+  function closeCatMenu(){ if (catMenu){ catMenu.remove(); catMenu = null; } }
+  // Closes on any outside click. NOT on scroll: the browser's own
+  // scroll-into-view fires right after the tap and closed it instantly
+  // (seen in a headless run); the menu is page-anchored, so it scrolls
+  // along with its badge anyway.
+  document.addEventListener('click', closeCatMenu);
+  function saveCat(row, badge, prev, next){
+    if (next === prev) return;
+    var id = row.dataset.id;
+    setCat(row, badge, next);
+    fetch('/'+token+'/notes/'+encodeURIComponent(id)+'/category',
+      {method:'POST', headers:{'content-type':'application/json'},
+       body: JSON.stringify({cat: next})})
+      .then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
+      .catch(function(err){ setCat(row, badge, prev); alert('변경 실패: '+err.message); });
+  }
   document.querySelectorAll('.note-row .cat').forEach(function(badge){
     badge.addEventListener('click', function(e){
       e.preventDefault(); e.stopPropagation();
       var row = badge.closest('.note-row');
-      var id = row && row.dataset.id; if(!id) return;
+      if (!row || !row.dataset.id) return;
+      var wasOpenHere = catMenu && catMenu._badge === badge;
+      closeCatMenu();
+      if (wasOpenHere) return;
       var prev = row.dataset.cat || '그외';
-      var next = CATS[(CATS.indexOf(prev)+1) % CATS.length];
-      setCat(row, badge, next);
-      fetch('/'+token+'/notes/'+encodeURIComponent(id)+'/category',
-        {method:'POST', headers:{'content-type':'application/json'},
-         body: JSON.stringify({cat: next})})
-        .then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
-        .catch(function(err){ setCat(row, badge, prev); alert('변경 실패: '+err.message); });
+      catMenu = document.createElement('div');
+      catMenu.className = 'catmenu';
+      catMenu._badge = badge;
+      CATS.forEach(function(c){
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'cat cat-' + c + (c === prev ? ' cur' : '');
+        b.textContent = c;
+        b.addEventListener('click', function(ev){
+          ev.stopPropagation(); closeCatMenu(); saveCat(row, badge, prev, c);
+        });
+        catMenu.appendChild(b);
+      });
+      catMenu.addEventListener('click', function(ev){ ev.stopPropagation(); });
+      document.body.appendChild(catMenu);
+      var r = badge.getBoundingClientRect();
+      var w = catMenu.offsetWidth;
+      var left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
+      catMenu.style.left = (left + window.scrollX) + 'px';
+      catMenu.style.top = (r.bottom + window.scrollY + 4) + 'px';
     });
   });
   // ── 브라우저 뒤로가기처럼 복원 (wiki 인덱스와 같은 패턴) ──
@@ -989,8 +1032,7 @@ def _render_index(token: str, notes: list[dict],
             f"title='읽음 표시 토글'>{'✔' if rd else '✓'}</button>"
             f"<a class='t' href='note-{_esc(n['id'])}.html'>{_esc(n['title'])}</a>"
             f"<span class='cat cat-{_esc(cat)}' "
-            f"title='클릭: 종류 변경 "
-            f"(종목↔산업↔전략↔투자론↔스터디↔반도체↔AI↔코인↔공부↔대학원↔부동산↔그외)'>"
+            f"title='클릭: 종류 고르기'>"
             f"{_esc(cat)}</span>"
             f"<span class='stype'>{_esc(n.get('source_type') or '')}</span>"
             f"<span class='meta'>학습 {_esc(learned)}</span>"

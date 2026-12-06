@@ -752,10 +752,19 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   fed by the server's `/links/api` — RAG URLs are too many to embed.
 - Retry job `bookmark_copy_retry` (30 min, ≤3 attempts) only edits the
   original channel reply; it never sends a new message.
-- Categories = the notes buckets + 미분류 (`bookmarks.CATEGORIES`). A
-  plain link (no #) lands in 미분류; a #tag naming a category files it.
-  The owner sorts and retitles on the dashboard — no LLM classifier/titler
-  (owner, 2026-12-06: saving must stay ₩0).
+- Categories are the OWNER's own (`cats` table; dashboard ＋/rename/delete,
+  delete moves links to 미분류). Nothing preset — the owner removed the
+  notes buckets on 2026-12-06 and does not use #tags. A link lands in
+  미분류 and is filed on the dashboard (per-row dropdown, or ☐ multi-select
+  + bottom bar). No LLM classifier/titler (saving = ₩0).
+- Study-note categories: the badge opens a pick-one menu (it used to step
+  one category per click). The owner's hand-set picks (category_locked,
+  newest 40) are appended as examples to the note synth/classify prompts
+  (`synth._owner_examples`) — examples, not more rules. Check new notes'
+  categories after changing it.
+- Auto-stash: a 학습노트-channel link whose page can't be read is saved
+  here (#학습실패). RAG-channel failures are NOT stashed — owner's call,
+  too many (auto-forwarded digests).
 
 ## Study notes (`src/notes/`, 체화 channel)
 

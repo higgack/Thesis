@@ -224,6 +224,7 @@ _NOTES_GUIDE_TEXT = """📒 <b>학습 노트 사용법</b>
 • 선택하면 DM으로 <i>📒 노트 만드는 중…</i> → 완료/실패 알림
 • <b>중복은 합성 전에 걸러짐</b>(비용 0): 같은 URL·파일명이거나 본문이 같으면 새 노트를 안 만들고 <b>♻️ 이미 노트가 있어 건너뜀</b>으로 알려줌. 추적 파라미터만 다른 URL·이름만 바꾼 파일도 본문 해시로 잡고, <b>붙여넣은 글도 길이와 상관없이</b> 같은 글이면 잡음(2026-09-19 수정 — 그 전에는 짧은 글이 그냥 통과했음). 두뇌(RAG)에 이미 있는 자료는 <b>막지 않음</b> — 보관용과 되새김질용은 별개라 일부러 그렇게 뒀음.
 • 텍스트 살아있는 자료가 최적 (스캔 PDF는 OCR, 최대 7p)
+• 봇이 본문을 못 읽은 링크(차단·로그인·JS 페이지)는 버리지 않고 🔖 링크 보관함에 자동 보관(#학습실패, 미분류) — 대시보드 🔖 Links에서 원문·archive.org 사본으로 열기
 
 <b>2. 노트 = 요약이 아님</b>
 🎯 한 줄 요지 · 🧠 개념 지도(Mermaid 다이어그램) · 📖 정리(표·수식 보존) · 🔑 핵심 용어. 수식은 $...$로 렌더링.
@@ -235,6 +236,7 @@ _NOTES_GUIDE_TEXT = """📒 <b>학습 노트 사용법</b>
 <b>4. 대시보드</b>
 노트 본문(KaTeX 수식·마크다운 표·Mermaid 다이어그램) + 노트별 💰비용·⏱시간 + 오늘/이번달 노트 비용 + 🗑 삭제. Archive·Wiki·Commands와 상호 연결.
 목록은 <b>월 → 일로 접혀</b> 나오고 최신 날짜만 펼쳐져 있어(⊕ 전체 펼치기로 한 번에). 검색·필터를 걸면 해당 섹션이 자동으로 펼쳐지고 0건인 날짜는 숨는다. 종류별·유형별 정렬을 고르면 날짜 묶음 없이 평탄하게 보인다.
+<b>종류(카테고리) 고치기</b>: 노트 줄의 종류 배지를 누르면 목록이 떠서 바로 고른다(한 번에). 내가 고친 분류는 잠겨서 자동 재분류가 덮어쓰지 않고, <b>최근 40개가 새 노트 자동 분류의 정답 예시로 쓰여</b> 고칠수록 내 기준을 따라온다.
 
 <b>5. 비용</b>
 노트당 flash 합성 ~₩수(저렴) · 파싱 무료(로컬) · OCR 페이지만 유료.
@@ -469,6 +471,7 @@ async def _process_study_post_inner(msg, ctx: ContextTypes.DEFAULT_TYPE,
 
     urls = _URL_RE.findall(text)
     note_ids: list[str] = []
+    failed_urls: list[str] = []
     err: str | None = None
     # 이번 요청에서 중복으로 건너뛴 노트를 구분해 보여주려면 반드시
     # 여기서 시작해야 한다 (channel._DUP_NOTES 주석 참조).
@@ -575,6 +578,8 @@ async def _process_study_post_inner(msg, ctx: ContextTypes.DEFAULT_TYPE,
             nid = await channel.ingest_url(url, mode=mode)
             if nid:
                 note_ids.append(nid)
+            else:
+                failed_urls.append(url)
         # 3) Plain text only — ONLY when there is no doc AND no URL. A URL
         #    that failed extraction must NOT fall back to the message text:
         #    that built a misleading note from the Telegram link preview
@@ -642,6 +647,20 @@ async def _process_study_post_inner(msg, ctx: ContextTypes.DEFAULT_TYPE,
                "있어. 텍스트가 살아있는 자료/URL로 다시 시도해봐.")
     log.info("study post done: %s → %d note(s)%s",
              src_label, len(note_ids), f" err={err}" if err else "")
+    # Unreadable links are exactly the ones the owner most needs to find
+    # again (2026-12-06) — keep them in the 🔖 link archive instead of
+    # losing them. ₩0: no LLM, only free archive.org / text copies.
+    if failed_urls:
+        try:
+            from ..links import telegram as _links_tg
+            n = await _links_tg.stash_links(
+                failed_urls, tags=["학습실패"],
+                memo="학습노트 실패 — 봇이 본문을 못 읽음")
+            if n:
+                out += (f"\n\n🔖 못 읽은 링크 {n}개는 링크 보관함에 대신 보관했어 "
+                        "(archive.org 사본 시도) — 대시보드 🔖 Links · #학습실패")
+        except Exception:
+            log.exception("failed-link stash to 🔖 archive failed")
 
     try:
         if progress is not None:

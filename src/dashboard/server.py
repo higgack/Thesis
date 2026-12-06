@@ -115,6 +115,7 @@ _KG_MORE_MAX_LIMIT = 5000
 _LINKS_API_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/api/?$")
 _LINKS_SNAP_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/snap/(\d+)/?$")
 _LINKS_EDIT_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/(\d+)/(edit|delete)/?$")
+_LINKS_CATS_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/links/cats/?$")
 
 
 def _kg_filter_params(y: str, m: str, d: str,
@@ -489,6 +490,48 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _handle_links_cats(self, token: str):
+        """POST /<token>/links/cats {action: add|rename|delete, name, new}
+        — the owner's own link categories. Deleting one moves its links
+        to 미분류; no link is ever deleted here."""
+        if not _TOKEN or not _eq(token, _TOKEN):
+            self.send_error(403, "forbidden")
+            return
+        try:
+            length = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 2000:
+            self._send_json({"error": "빈/과대 요청"}, 400)
+            return
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            action = str(data.get("action") or "")
+            name = str(data.get("name") or "")
+            new = str(data.get("new") or "")
+        except Exception:
+            self._send_json({"error": "잘못된 요청"}, 400)
+            return
+        try:
+            from ..store import bookmarks
+            if action == "add":
+                err = bookmarks.add_category(name)
+            elif action == "rename":
+                err = bookmarks.rename_category(name, new)
+            elif action == "delete":
+                err = bookmarks.delete_category(name)
+            else:
+                err = "알 수 없는 동작"
+            log.info("links cats %s %s → %s", action, name[:20], err or "ok")
+        except Exception as e:
+            log.exception("links cats failed")
+            self._send_json({"error": str(e)[:200]}, 500)
+            return
+        if err:
+            self._send_json({"error": err}, 400)
+            return
+        self._send_json({"ok": True, "cats": bookmarks.category_counts()})
+
     def _handle_links_edit(self, token: str, link_id: int, action: str):
         """POST /<token>/links/<id>/edit {tags?, memo?, important?} or
         /delete — only ever touches bookmarks.db, never notes/RAG."""
@@ -726,6 +769,10 @@ class Handler(SimpleHTTPRequestHandler):
         mwd = _WIKI_DELETE_RE.match(self.path)
         if mwd:
             self._delete_wiki_topic(mwd.group(1), unquote(mwd.group(2)))
+            return
+        mlc = _LINKS_CATS_RE.match(self.path)
+        if mlc:
+            self._handle_links_cats(mlc.group(1))
             return
         mle = _LINKS_EDIT_RE.match(self.path)
         if mle:

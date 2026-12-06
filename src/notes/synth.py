@@ -14,6 +14,7 @@ Uses `gemini.complete` on ANSWER_MODEL (flash).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -352,6 +353,31 @@ def _norm_cat(raw: str) -> str:
     return "그외"
 
 
+async def _owner_examples() -> str:
+    """Up to 40 notes the owner re-filed by hand, as "제목 → 종류" lines,
+    appended to the END of the classifier/synth system prompt.
+
+    The owner corrects many auto-categories (2026-12-06). More rules made
+    note prompts worse before (AGENTS.md: 「LLM 프롬프트는 규칙을 더할수록
+    나빠질 수 있다」), so this adds EXAMPLES of their own choices instead.
+    Appended last so the long fixed prefix stays prompt-cacheable.
+    스터디 is manual-only (_norm_cat can't return it), so it is skipped.
+    Any failure → '' (classification proceeds exactly as before)."""
+    try:
+        from . import store
+        rows = await asyncio.to_thread(store.owner_category_examples, 40)
+    except Exception:
+        log.warning("owner category examples unavailable", exc_info=True)
+        return ""
+    lines = [f"- {t[:80]} → {c}" for t, c in rows if c in _CATS]
+    if not lines:
+        return ""
+    return ("\n\n[사용자가 직접 고친 종류 — 정답 예시]\n"
+            "아래는 사용자가 자동 분류를 직접 바로잡은 노트들이다. 위 설명과 "
+            "어긋나 보여도 비슷한 자료는 이 예시의 기준을 따른다.\n"
+            + "\n".join(lines))
+
+
 async def classify_category(title: str, text: str) -> str:
     """Cheap Flash-Lite classification for backfilling notes that predate
     the category field (new notes get it inline from synthesize()). One
@@ -387,7 +413,7 @@ async def classify_category(title: str, text: str) -> str:
         "- 공부 = 위 어디에도 안 속하는, 특정 기업·투자와 무관한 순수 지식·"
         "기술·과학·학문 학습.\n"
         "- 그외 = 일반 거시경제·통화·정책·통계 등 위 열 어디에도 안 맞는 것.\n"
-        "다른 말 없이 단어 하나만.")
+        "다른 말 없이 단어 하나만.") + await _owner_examples()
     user = f"[제목] {title}\n[본문 일부]\n{body}"
     try:
         out = await gemini.complete(
@@ -447,7 +473,8 @@ async def synthesize(source_type: str, source_ref: str, raw_text: str,
         + "[본문]\n" + body
     )
     t0 = time.monotonic()
-    system = _SYSTEM_BOOK if mode == "book" else _SYSTEM
+    system = (_SYSTEM_BOOK if mode == "book" else _SYSTEM) + \
+        await _owner_examples()
 
     async def _attempt(temp: float):
         """One full pass — call, split, sanitize. Returns

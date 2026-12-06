@@ -74,6 +74,13 @@ padding:12px 14px;margin-bottom:8px;box-shadow:var(--shadow)}
 background:var(--panel-alt);border:1px solid var(--border);color:var(--text)}
 .cat{font-size:11.5px;padding:1px 8px;border-radius:8px;
 background:var(--panel-alt);border:1px solid var(--border);color:var(--muted)}
+.addcat{border-style:dashed;color:var(--accent)}
+#cattools{display:flex;gap:6px;flex-wrap:wrap;margin:-2px 0 6px}
+.pick{width:17px;height:17px;margin:0;align-self:center;cursor:pointer}
+#bulk{position:fixed;left:0;right:0;bottom:0;z-index:20;display:none;gap:8px;
+align-items:center;flex-wrap:wrap;justify-content:center;padding:10px 16px;
+background:var(--panel);border-top:1px solid var(--border);box-shadow:var(--shadow)}
+#bulk .bn{font-weight:700;font-size:13px}
 .row .date{font-size:11.5px;color:var(--muted);white-space:nowrap}
 .row .url{font-size:11.5px;color:var(--muted);word-break:break-all;margin-top:2px}
 .row .tags{margin-top:6px;display:flex;gap:4px;flex-wrap:wrap}
@@ -104,7 +111,7 @@ var cnt = document.getElementById('cnt');
 var more = document.getElementById('more');
 var BADGE = {bm:'🔖', note:'📝', rag:'🧠'};
 var KIND = __KINDS__;
-var CATS = __CATS__;
+var CATS = [];   // [{name,count}] — the owner's own, from the API
 var seq = 0;
 
 function el(tag, cls, text){
@@ -123,22 +130,31 @@ function row(it){
   var d = el('div', 'row');
   d.dataset.imp = bm && bm.important ? '1' : '0';
   var top = el('div', 'top');
+  if (bm) {
+    var ck = el('input', 'pick'); ck.type = 'checkbox';
+    ck.checked = !!picked[bm.id]; ck.title = '여러 개 골라 한꺼번에 옮기기';
+    ck.onchange = function(){
+      if (ck.checked) picked[bm.id] = d; else delete picked[bm.id];
+      drawBulk();
+    };
+    top.appendChild(ck);
+  }
   top.appendChild(el('span', 'src', it.srcs.map(function(s){return BADGE[s];}).join('')));
   top.appendChild(el('span', 'kind', KIND[it.kind] || it.kind));
   if (bm) {
     var sel = el('select', 'catsel');
-    CATS.forEach(function(c){ var o = el('option', null, c); o.value = c;
-      if (c === it.category) o.selected = true; sel.appendChild(o); });
+    CATS.forEach(function(c){ var o = el('option', null, c.name);
+      o.value = c.name; if (c.name === it.category) o.selected = true;
+      sel.appendChild(o); });
     sel.title = '카테고리 변경';
     sel.onchange = function(){
       post(bm.id + '/edit', {category: sel.value}).then(function(){
         it.category = sel.value;
         if (st.cat && st.cat !== sel.value) d.remove();
+        refreshCats();
       }).catch(function(e){ alert('실패: ' + e.message); });
     };
     top.appendChild(sel);
-  } else if (it.category) {
-    top.appendChild(el('span', 'cat', it.category));
   }
   var a = el('a', 't', it.title || it.url);
   a.href = it.url; a.target = '_blank'; a.rel = 'noopener';
@@ -199,14 +215,11 @@ function row(it){
       }).catch(function(e){ alert('실패: ' + e.message); });
     };
     acts.appendChild(tt);
-    var ed = el('button', 'act', '✏ 태그·메모');
+    var ed = el('button', 'act', '✏ 메모');
     ed.onclick = function(){
-      var t = prompt('태그 (공백으로 구분, # 생략 가능)',
-        (bm.tags || '').split(' ').filter(Boolean).map(function(x){return '#' + x;}).join(' '));
-      if (t === null) return;
       var m = prompt('메모', bm.memo || '');
       if (m === null) return;
-      post(bm.id + '/edit', {tags: t, memo: m}).then(function(){ load(true); })
+      post(bm.id + '/edit', {memo: m}).then(function(){ load(true); })
         .catch(function(e){ alert('실패: ' + e.message); });
     };
     acts.appendChild(ed);
@@ -221,8 +234,37 @@ function row(it){
   d.appendChild(acts);
   return d;
 }
+// ---- 여러 개 골라 한꺼번에 카테고리 옮기기 ----
+var picked = {};            // link id → row element
+var bulk = document.getElementById('bulk');
+function drawBulk(){
+  var ids = Object.keys(picked);
+  bulk.innerHTML = '';
+  bulk.style.display = ids.length ? 'flex' : 'none';
+  if (!ids.length) return;
+  bulk.appendChild(el('span', 'bn', ids.length + '개 선택'));
+  var sel = el('select', 'catsel');
+  CATS.forEach(function(c){ var o = el('option', null, c.name);
+    o.value = c.name; sel.appendChild(o); });
+  bulk.appendChild(sel);
+  var go = el('button', 'act', '→ 이 카테고리로 옮기기');
+  go.onclick = function(){
+    var target = sel.value;
+    Promise.all(ids.map(function(id){
+      return post(id + '/edit', {category: target}); }))
+      .then(function(){ picked = {}; drawBulk(); load(true); })
+      .catch(function(e){ alert('일부 실패: ' + e.message); load(true); });
+  };
+  bulk.appendChild(go);
+  var clr = el('button', 'act', '선택 해제');
+  clr.onclick = function(){
+    picked = {}; document.querySelectorAll('.pick').forEach(function(x){
+      x.checked = false; }); drawBulk(); };
+  bulk.appendChild(clr);
+}
+
 function load(reset){
-  if (reset) { st.offset = 0; list.innerHTML = ''; }
+  if (reset) { st.offset = 0; list.innerHTML = ''; picked = {}; drawBulk(); }
   var my = ++seq;
   var u = API + 'api?q=' + encodeURIComponent(st.q) + '&src=' + st.src +
           '&kind=' + st.kind + '&cat=' + encodeURIComponent(st.cat) + '&offset=' + st.offset + '&limit=100';
@@ -232,6 +274,7 @@ function load(reset){
     if (my !== seq) return;
     if (reset && !j.items.length)
       list.appendChild(el('div', 'empty', '매칭되는 링크가 없어요.'));
+    if (j.cats) { CATS = j.cats; drawCats(); }
     j.items.forEach(function(it){ list.appendChild(row(it)); });
     st.offset += j.items.length; st.total = j.total;
     var c = j.counts;
@@ -259,7 +302,60 @@ function chips(id, key){
     };
   });
 }
-chips('fsrc', 'src'); chips('fkind', 'kind'); chips('fcat', 'cat');
+chips('fsrc', 'src'); chips('fkind', 'kind');
+
+// ---- owner-defined categories (학습노트 같은 칩 줄, 내용은 직접 만든 것) ----
+var fcat = document.getElementById('fcat');
+var catTools = document.getElementById('cattools');
+function catBtn(label, v, n){
+  var b = el('button', 'fbtn' + (st.cat === v ? ' active' : ''),
+             label + (n != null ? ' ' + n : ''));
+  b.onclick = function(){
+    st.cat = v;
+    if (v) { st.src = 'all'; document.querySelectorAll('#fsrc .fbtn')
+      .forEach(function(x){ x.classList.toggle('active', x.dataset.v === 'all'); }); }
+    load(true);
+  };
+  return b;
+}
+function drawCats(){
+  fcat.innerHTML = '';
+  fcat.appendChild(catBtn('모든 카테고리', '', null));
+  CATS.forEach(function(c){ fcat.appendChild(catBtn(c.name, c.name, c.count)); });
+  var add = el('button', 'fbtn addcat', '＋ 카테고리');
+  add.onclick = function(){
+    var n = prompt('새 카테고리 이름');
+    if (!n || !n.trim()) return;
+    catPost({action:'add', name:n.trim()});
+  };
+  fcat.appendChild(add);
+  catTools.innerHTML = '';
+  if (st.cat && st.cat !== '미분류') {
+    var rn = el('button', 'act', '✏ 「' + st.cat + '」 이름 변경');
+    rn.onclick = function(){
+      var n = prompt('새 이름', st.cat);
+      if (!n || !n.trim() || n.trim() === st.cat) return;
+      catPost({action:'rename', name:st.cat, new:n.trim()}, n.trim());
+    };
+    var dl = el('button', 'act del', '🗑 「' + st.cat + '」 삭제');
+    dl.onclick = function(){
+      if (!confirm('「' + st.cat + '」 카테고리를 지울까? 안의 링크는 미분류로 옮겨져 (링크는 안 지워짐).')) return;
+      catPost({action:'delete', name:st.cat}, '');
+    };
+    catTools.appendChild(rn); catTools.appendChild(dl);
+  }
+}
+function catPost(body, nextCat){
+  post('cats', body).then(function(j){
+    CATS = j.cats;
+    if (nextCat !== undefined) st.cat = nextCat;
+    load(true);
+  }).catch(function(e){ alert('실패: ' + e.message); });
+}
+function refreshCats(){
+  fetch(API + 'api?limit=1&src=bm').then(function(r){ return r.json(); })
+    .then(function(j){ if (j.cats) { CATS = j.cats; drawCats(); } });
+}
 more.onclick = function(){ load(false); };
 var h = new URLSearchParams(location.search).get('q');
 if (h) { q.value = h; st.q = h; }
@@ -270,7 +366,7 @@ load(true);
 
 def _page(token: str) -> str:
     import json
-    from ..store.bookmarks import CATEGORIES, KIND_LABELS
+    from ..store.bookmarks import KIND_LABELS
     t = _esc(token)
     nav = " ".join(
         f"<a class='nav' href='/{t}/{p}'>{label}</a>" for p, label in (
@@ -280,11 +376,7 @@ def _page(token: str) -> str:
     kinds = "".join(
         f"<button class='fbtn' data-v='{k}'>{_esc(v)}</button>"
         for k, v in KIND_LABELS.items())
-    cats = "".join(
-        f"<button class='fbtn' data-v='{_esc(c)}'>{_esc(c)}</button>"
-        for c in CATEGORIES)
-    js = (_JS.replace("__KINDS__", json.dumps(KIND_LABELS, ensure_ascii=False))
-          .replace("__CATS__", json.dumps(list(CATEGORIES), ensure_ascii=False)))
+    js = _JS.replace("__KINDS__", json.dumps(KIND_LABELS, ensure_ascii=False))
     return (
         "<!DOCTYPE html><html lang='ko'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -303,25 +395,25 @@ def _page(token: str) -> str:
         "🔖 = 링크 보관함 채널에 올린 것(학습 안 함, archive.org 사본 + 본문 사본) · "
         "📝 = 학습노트 · 🧠 = RAG. 같은 링크는 한 줄로 합쳐져. "
         "영문 검색은 단어 앞부분 기준이라 'SEA'가 research에는 안 걸려. "
-        "<b>#태그</b>로도 찾을 수 있어. 보관함 링크는 카테고리(드롭다운)·"
-        "제목(✏)을 여기서 직접 정해 — 올릴 때 #종목 처럼 카테고리 이름을 "
-        "태그로 달면 그 칸에 바로 들어가.</div>"
+        "학습노트 채널에서 봇이 못 읽은 링크는 자동으로 여기(미분류, #학습실패)에 와. "
+        "카테고리는 ＋로 직접 만들고, 새 링크는 <b>미분류</b>로 들어와. "
+        "링크마다 드롭다운으로 옮기거나, 왼쪽 ☐를 여러 개 체크해 아래 "
+        "막대에서 한꺼번에 옮겨. 제목은 ✏로 바꿔.</div>"
         "<div class='controls'><input id='q' type='search' "
-        "placeholder='종목·제목·주소·#태그 검색 (예: SEA, #동남아)'></div>"
+        "placeholder='제목·주소·메모 검색 (예: SEA, fmkorea)'></div>"
         "<div class='fbar' id='fsrc'>"
         "<button class='fbtn active' data-v='all'>전체</button>"
         "<button class='fbtn' data-v='bm'>🔖 보관함</button>"
         "<button class='fbtn' data-v='note'>📝 학습노트</button>"
         "<button class='fbtn' data-v='rag'>🧠 RAG</button>"
         "<button class='fbtn' data-v='imp'>★ 중요</button></div>"
-        "<div class='fbar' id='fcat'>"
-        "<button class='fbtn active' data-v=''>모든 카테고리</button>"
-        f"{cats}</div>"
+        "<div class='fbar' id='fcat'></div><div id='cattools'></div>"
         "<div class='fbar' id='fkind'>"
         "<button class='fbtn active' data-v=''>모든 종류</button>"
         f"{kinds}</div>"
         "<div class='count' id='cnt'></div><div id='list'></div>"
         "<button class='more' id='more' style='display:none'>더 보기</button>"
+        "<div id='bulk'></div>"
         f"</div><script>{js}</script></body></html>"
     )
 

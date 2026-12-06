@@ -163,7 +163,7 @@ async def handle_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             todo.append(row["id"])
         rows.append((row, created))
     lines = [(_status_line(r) if c else
-              _status_line(r) + "\n   ♻️ 이미 보관된 링크 — 태그·메모만 합쳤어")
+              _status_line(r) + "\n   ♻️ 이미 보관된 링크 — 메모만 합쳤어")
              for r, c in rows]
     try:
         reply = await msg.reply_text("\n".join(lines), parse_mode="HTML",
@@ -178,6 +178,31 @@ async def handle_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                                     reply_id=reply_id)
     if todo:
         _spawn(_finish(todo, msg.chat.id, reply_id, ctx.bot))
+
+
+async def stash_links(urls: list[str], *, tags: list[str] | None = None,
+                      memo: str = "") -> int:
+    """Save links into the 🔖 archive from another pipeline (e.g. a study
+    note whose page couldn't be read) and start their free copies in the
+    background. No channel reply exists for these, so nothing is edited
+    later; the dashboard shows the result. Returns links saved."""
+    from ..ingest import loaders
+    n = 0
+    for u in urls[:_MAX_URLS]:
+        row, created = await asyncio.to_thread(
+            bookmarks.add, u, tags=tags or [], memo=memo)
+        if created:
+            try:
+                pv = await loaders.fetch_link_preview(u)
+            except Exception:
+                pv = {}
+            if pv.get("title"):
+                await asyncio.to_thread(bookmarks.set_fields, row["id"],
+                                        title=pv["title"])
+        if row["archive_state"] != "ok" or row["snap_state"] != "ok":
+            _spawn(_finish([row["id"]], "", 0, None))
+        n += 1
+    return n
 
 
 async def maybe_handle_channel_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -237,9 +262,9 @@ async def on_bind_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             text=("🔖 이 채널은 이제 링크 보관함이야.\n"
                   "링크를 올리면 학습하지 않고 원본만 보관해 "
                   "(archive.org 사본 + 본문 사본, 비용 ₩0).\n"
-                  "예) #SEA #동남아 실적 정리 https://...\n"
-                  "  #단어 = 태그 · 나머지 글 = 메모\n"
-                  "찾기: /links SEA (여기서도, 개인 대화창에서도)"))
+                  "링크만 붙여넣으면 돼 (같이 적은 글은 메모로 저장).\n"
+                  "정리·찾기는 대시보드 🔖 Links — 카테고리를 직접 만들고 "
+                  "링크를 옮겨."))
     except Exception as e:
         log.info("bookmark channel greet failed: %s", str(e)[:160])
 
@@ -256,7 +281,7 @@ async def _search_text(q: str) -> str:
         rows = await asyncio.to_thread(bookmarks.recent, 15)
         head = (f"🔖 <b>링크 보관함</b> — {st['links']:,}개 "
                 f"(archive.org {st['archived']:,} · 본문 {st['snapped']:,})\n"
-                "찾기: <code>/links 검색어</code> · <code>/links #태그</code>"
+                "찾기: <code>/links 검색어</code>"
                 " — 학습노트·RAG 링크까지 같이 찾아")
         if not rows:
             return head + "\n\n아직 보관한 링크가 없어." + foot

@@ -44,11 +44,12 @@ _BIND_FILE = config.DATA_DIR / "bookmarks_channel.json"
 _META_DB = config.DATA_DIR / "meta.db"
 _NOTES_DB = config.DATA_DIR / "notes.db"
 
-# Same buckets as the study-notes dashboard (server._NOTE_CATS) plus
-# 미분류 — a link posted without a matching #tag lands there and the owner
-# sorts it on the dashboard later (no LLM classifier: saving stays ₩0).
-CATEGORIES = ("미분류", "종목", "산업", "전략", "투자론", "스터디", "반도체",
-              "AI", "코인", "공부", "대학원", "부동산", "그외")
+# Categories are the OWNER's own (2026-12-06: "카테고리는 내가 새롭게
+#만들 거야") — created/renamed/deleted on the dashboard, stored in the
+# `cats` table. Nothing is preset. A link posted without a #tag naming one
+# of them lands in UNCAT and gets filed later (no LLM classifier: ₩0).
+UNCAT = "미분류"
+_CAT_MAX = 30
 
 # Background copy attempts per link (archive.org is often slow/limited).
 MAX_ATTEMPTS = 3
@@ -81,6 +82,10 @@ CREATE TABLE IF NOT EXISTS links (
   reply_id INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_links_created ON links(created DESC);
+CREATE TABLE IF NOT EXISTS cats (
+  name TEXT PRIMARY KEY,
+  ord INTEGER DEFAULT 0
+);
 """
 _READY = False
 
@@ -101,6 +106,13 @@ def _conn():
             if "category" not in cols:
                 c.execute("ALTER TABLE links ADD COLUMN category TEXT "
                           "DEFAULT '미분류'")
+            # The first deploy (749d6a7) had preset note buckets; a link
+            # filed into one of them keeps it as an owner category
+            # rather than silently losing its filing.
+            c.execute("INSERT OR IGNORE INTO cats (name, ord) "
+                      "SELECT DISTINCT category, 0 FROM links "
+                      "WHERE category NOT IN ('', ?) AND category IS NOT NULL",
+                      (UNCAT,))
             _READY = True
         yield c
         c.commit()
@@ -246,8 +258,9 @@ def add(url: str, *, tags: list[str] | None = None, memo: str = "",
             out = dict(row)
             out.update(tags=new_tags, memo=new_memo)
             return out, False
-        # A #tag that names a category (#종목, #AI …) files the link there.
-        cat = next((t for t in (tags or []) if t in CATEGORIES), "미분류")
+        # A #tag that names one of the owner's categories files it there.
+        own = {r[0] for r in c.execute("SELECT name FROM cats")}
+        cat = next((t for t in (tags or []) if t in own), UNCAT)
         cur = c.execute(
             "INSERT INTO links (url, url_key, title, kind, tags, memo, "
             "category, created, chat_id, msg_id) "
@@ -286,7 +299,7 @@ def edit(link_id: int, *, memo: str | None = None, tags: str | None = None,
     if title is not None and title.strip():
         fields["title"] = title.strip()[:300]
     if category is not None:
-        if category not in CATEGORIES:
+        if category != UNCAT and category not in categories():
             return False
         fields["category"] = category
     if memo is not None:
@@ -361,6 +374,72 @@ def stats() -> dict:
         s = c.execute("SELECT COUNT(*) FROM links WHERE snap_state='ok'"
                       ).fetchone()[0]
     return {"links": n, "archived": a, "snapped": s}
+
+
+# --------------------------------------------------------- categories ---
+
+def categories() -> list[str]:
+    with _conn() as c:
+        return [r[0] for r in c.execute(
+            "SELECT name FROM cats ORDER BY ord, rowid")]
+
+
+def category_counts() -> list[dict]:
+    """[{name, count}] for 미분류 + every owner category, in display order."""
+    with _conn() as c:
+        n = dict(c.execute(
+            "SELECT category, COUNT(*) FROM links GROUP BY category"
+        ).fetchall())
+        names = [r[0] for r in c.execute(
+            "SELECT name FROM cats ORDER BY ord, rowid")]
+    return ([{"name": UNCAT, "count": n.get(UNCAT, 0) + n.get("", 0)
+              + n.get(None, 0)}]
+            + [{"name": x, "count": n.get(x, 0)} for x in names])
+
+
+def _clean_cat(name: str) -> str:
+    name = re.sub(r"\s+", " ", (name or "").strip().lstrip("#"))[:20]
+    return "" if name == UNCAT else name
+
+
+def add_category(name: str) -> str | None:
+    """Returns an error message, or None on success."""
+    name = _clean_cat(name)
+    if not name:
+        return "이름이 비었거나 '미분류'야"
+    with _conn() as c:
+        if c.execute("SELECT 1 FROM cats WHERE name=?", (name,)).fetchone():
+            return "이미 있는 카테고리야"
+        if c.execute("SELECT COUNT(*) FROM cats").fetchone()[0] >= _CAT_MAX:
+            return f"카테고리는 {_CAT_MAX}개까지"
+        top = c.execute("SELECT COALESCE(MAX(ord),0) FROM cats").fetchone()[0]
+        c.execute("INSERT INTO cats (name, ord) VALUES (?,?)", (name, top + 1))
+    return None
+
+
+def rename_category(old: str, new: str) -> str | None:
+    new = _clean_cat(new)
+    if not new:
+        return "새 이름이 비었거나 '미분류'야"
+    with _conn() as c:
+        if not c.execute("SELECT 1 FROM cats WHERE name=?", (old,)).fetchone():
+            return "없는 카테고리야"
+        if c.execute("SELECT 1 FROM cats WHERE name=?", (new,)).fetchone():
+            return "그 이름은 이미 있어"
+        c.execute("UPDATE cats SET name=? WHERE name=?", (new, old))
+        c.execute("UPDATE links SET category=? WHERE category=?", (new, old))
+    return None
+
+
+def delete_category(name: str) -> str | None:
+    """Drop a category; its links move to 미분류 (links are never deleted)."""
+    with _conn() as c:
+        if not c.execute("SELECT 1 FROM cats WHERE name=?", (name,)).fetchone():
+            return "없는 카테고리야"
+        c.execute("DELETE FROM cats WHERE name=?", (name,))
+        c.execute("UPDATE links SET category=? WHERE category=?",
+                  (UNCAT, name))
+    return None
 
 
 # ------------------------------------------------------ channel binding ---
@@ -451,7 +530,9 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
     cap = 3000 if (toks or kind) else offset + limit + 50
     want = {"bm", "note", "rag"} if src in ("", "all") else {src}
     if category:
-        want.discard("rag")          # RAG documents carry no category
+        # Categories belong to 🔖 links only — notes have their own
+        # buckets and RAG documents none.
+        want &= {"bm"}
     merged: dict[str, dict] = {}
     counts = {"bm": 0, "note": 0, "rag": 0}
 
@@ -466,8 +547,6 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
         for f in ("note_id", "doc_id", "category", "bm"):
             if item.get(f) and not cur.get(f):
                 cur[f] = item[f]
-        if which == "bm":                    # the owner's own filing wins
-            cur["category"] = item["category"]
         # A saved link's own title wins; an empty one is filled from
         # whichever source knows the page.
         if (which == "bm" and item["title"]) or not cur["title"]:
@@ -503,7 +582,7 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
                     "url": r["url"], "title": r["title"] or "",
                     "kind": r["kind"] or kind_of(r["url"]),
                     "date": r["created"] or "", "note_id": "", "doc_id": "",
-                    "category": r["category"] or "미분류",
+                    "category": r["category"] or UNCAT,
                     "bm": {k: r[k] for k in (
                         "id", "tags", "memo", "important", "archive_url",
                         "archive_state", "snap_state", "snap_len",
@@ -520,14 +599,9 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
                 w, a = _like_clause(["title", "source_ref", "category"], toks)
                 base = ("FROM notes WHERE (source_ref LIKE 'http://%' OR "
                         "source_ref LIKE 'https://%')")
-                ba: list = []
-                if category:
-                    base += " AND COALESCE(NULLIF(category,''),'그외')=?"
-                    ba.append(category)
-                a = ba + a
                 if not toks:
                     counts["note"] = c.execute(
-                        "SELECT COUNT(*) " + base, ba).fetchone()[0]
+                        "SELECT COUNT(*) " + base).fetchone()[0]
                 rows = c.execute(
                     f"SELECT id, title, source_ref, category, updated "
                     f"{base}{w} ORDER BY updated DESC LIMIT ?",
@@ -542,7 +616,7 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
                     "url": url, "title": r["title"] or url,
                     "kind": kind_of(url), "date": r["updated"] or "",
                     "note_id": r["id"], "doc_id": "",
-                    "category": r["category"] or "그외", "bm": None,
+                    "category": "", "bm": None,
                 }, "note")
         except sqlite3.Error:
             log.exception("bookmarks: notes query failed")
@@ -599,5 +673,9 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
     has_more = (len(items) > offset + len(page)
                 or (not (toks or kind) and any(n > cap for n in
                                                counts.values())))
+    try:
+        cats = category_counts()
+    except sqlite3.Error:
+        cats = []
     return {"items": page, "total": total, "has_more": has_more,
-            "counts": counts}
+            "counts": counts, "cats": cats}
