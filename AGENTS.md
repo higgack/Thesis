@@ -736,6 +736,13 @@ dedup. Never describe it as "moved to pending".
   `data/wiki_links_fixed.json`; bump `_LINKFIX_VERSION` to re-run).
   Readers of `[[…]]` (dashboard `wiki_render`, Telegram `/wiki`) show
   the part after the pipe — a new reader must do the same.
+- **Dashboard full rebuild rests between chunks (2026-12-07)**: a
+  `_TPL_VERSION` bump re-renders ~2,000 pages in the BOT process, 200
+  per call (~80s CPU each). Back-to-back chunks held CPU >90% for 15+
+  min and the auto_pull watchdog restarted the bot (2026-12-06, -07).
+  After a call that deferred pages, `render_wiki` now skips calls for
+  `WIKI_RENDER_REBUILD_GAP_SEC` (240). Don't remove the gap or raise the
+  per-call cap without re-checking that watchdog.
 - **Topic split gate**: `_split_multi_topic` splits single spaces only
   when ALL fragments are known topics (index/alias); explicit delimiters
   `,;/·` always split.

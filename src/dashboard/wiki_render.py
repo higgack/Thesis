@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import time
 from pathlib import Path
 
 from .. import config
@@ -48,6 +49,15 @@ _AUTOLINK_CACHE: dict = {"key": None, "rx": None}
 # which run after this one under the same lock — stay responsive.
 # Env-overridable so this can be tuned on the VM without a deploy.
 _MAX_PAGES_PER_CALL = max(1, int(os.getenv("WIKI_RENDER_PAGES_PER_TICK", "200")))
+# Rest between rebuild chunks. regenerate() ticks every ~60s and a chunk
+# of 200 pages burns ~80s of CPU, so a full rebuild (every _TPL_VERSION
+# bump, ~2,000 pages) used to run chunk after chunk with no gap and hold
+# the CPU above 90% for 15+ minutes. auto_pull.sh's watchdog restarts the
+# bot after 5 such minutes: it did on 2026-12-06 and again on 2026-12-07.
+# After a call that deferred pages, the next chunk waits this long; the
+# cache keeps the progress, so the rebuild just finishes later.
+_REBUILD_GAP_SEC = max(0, int(os.getenv("WIKI_RENDER_REBUILD_GAP_SEC", "240")))
+_rebuild_next_at = 0.0
 
 
 def _topic_autolink_re(topics: set[str]):
@@ -1483,10 +1493,13 @@ def render_wiki(token: str) -> int:
     change (add/delete/rename) forces a full rebuild because every page
     embeds the sidebar + autolink topic set. Render state persists in
     DATA_DIR/wiki_render_cache.json so restarts don't trigger a rebuild."""
+    global _rebuild_next_at
     from ..store import wiki
 
     if not wiki.enabled():
         return 0
+    if time.monotonic() < _rebuild_next_at:
+        return 0   # resting between rebuild chunks (see _REBUILD_GAP_SEC)
 
     wiki_dir = None
     if config.OBSIDIAN_VAULT_PATH:
@@ -1820,7 +1833,9 @@ def render_wiki(token: str) -> int:
         log.exception("wiki render cache save failed (render still ok)")
 
     if deferred:
+        _rebuild_next_at = time.monotonic() + _REBUILD_GAP_SEC
         log.info("wiki render: %d page(s) written, %d deferred to the next "
-                 "tick (per-call cap %d) — rebuild in progress",
-                 pages_written, deferred, _MAX_PAGES_PER_CALL)
+                 "chunk in %ds (per-call cap %d) — rebuild in progress",
+                 pages_written, deferred, _REBUILD_GAP_SEC,
+                 _MAX_PAGES_PER_CALL)
     return pages_written

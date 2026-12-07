@@ -2058,6 +2058,7 @@ async def fix_links_once() -> dict | None:
     st = _load_json(_LINKFIX_PATH, {})
     if isinstance(st, dict) and st.get("v") == _LINKFIX_VERSION:
         return None
+    log.info("wiki link fix: starting (waits for any running wiki batch)")
     async with _batch_lock():   # no batch writes a page meanwhile
         res = await asyncio.to_thread(_fix_all_page_links)
     if res["pages"]:
