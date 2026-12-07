@@ -110,8 +110,16 @@ def _old_slug(s: str) -> str:
 def _stem_exists(stem: str) -> bool:
     if not stem or "/" in stem or "\\" in stem or stem.startswith("."):
         return False
+    # A [[...]] text past the 255-byte file-name limit can't be a file, and
+    # is_file() raises ENAMETOOLONG on it instead of returning False — that
+    # failed the whole page (TSMC.md, 사우디 아람코.md on 2026-12-07).
+    if len(stem.encode("utf-8")) + 3 > 255:
+        return False
     base = _VAULT / "SecondBrain"
-    return any((base / f / f"{stem}.md").is_file() for f in _LINK_FOLDERS)
+    try:
+        return any((base / f / f"{stem}.md").is_file() for f in _LINK_FOLDERS)
+    except OSError:
+        return False
 
 
 def _meta_note_path(title: str) -> str | None:
