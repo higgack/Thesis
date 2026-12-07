@@ -45,6 +45,14 @@ logging.basicConfig(
 )
 log = logging.getLogger("bot")
 
+# Boot-time run_once jobs are registered before the scheduler starts, and
+# `when` counts from REGISTRATION. A slow boot (KG sweeps, chroma load —
+# 14 min on 2026-12-07) starts the scheduler after that moment has passed,
+# and APScheduler's default 1s misfire grace then drops the job silently
+# ("was missed by 0:00:18"): wiki_link_fix_once never ran. None = run it
+# however late. Use this on every one-off boot job.
+_RUN_LATE = {"misfire_grace_time": None}
+
 
 # Every Telegram API call is made against a URL that CARRIES the bot
 # token — `.../bot<id>:<secret>/sendMessage`. httpx puts the URL in its
@@ -1349,7 +1357,8 @@ def _cleanup_stale_bubbles_at_startup(app) -> None:
         log.info("cleaned %d stale bubbles", len(entries))
 
     if app.job_queue:
-        app.job_queue.run_once(_flip_bubbles, when=3, name="cleanup_stale_bubbles")
+        app.job_queue.run_once(_flip_bubbles, when=3, name="cleanup_stale_bubbles",
+                               job_kwargs=_RUN_LATE)
 
 
 def _recover_orphan_files_at_startup(app) -> None:
@@ -1394,7 +1403,7 @@ def _recover_orphan_files_at_startup(app) -> None:
                 except Exception:
                     log.exception("orphan recovery notify failed")
             if app.job_queue:
-                app.job_queue.run_once(_notify, when=5)
+                app.job_queue.run_once(_notify, when=5, job_kwargs=_RUN_LATE)
         except Exception:
             log.exception("orphan recovery notify schedule failed")
     except Exception:
@@ -15734,11 +15743,11 @@ def main():
         )
         # Resume wiki drain if temp budget survives a restart
         app.job_queue.run_once(_wiki_drain_resume, when=30,
-                               name="wiki_drain_resume")
+                               name="wiki_drain_resume", job_kwargs=_RUN_LATE)
         # One-off: point wiki source links at real note files (no-op once
         # data/wiki_links_fixed.json records it). See wiki.fix_links_once.
         app.job_queue.run_once(_wiki_link_fix_once, when=90,
-                               name="wiki_link_fix_once")
+                               name="wiki_link_fix_once", job_kwargs=_RUN_LATE)
         # Hourly: check yt-dlp health (24h rolling failure rate). If
         # rate ≥ 70% over ≥ 5 attempts, fire an actionable alert.
         # Stable notify_id "yt_dlp_health" — re-arms after 7 days of
@@ -15813,6 +15822,7 @@ def main():
         # after every auto-deploy.
         app.job_queue.run_once(
             _startup_smoke, when=180, name="startup_smoke",
+            job_kwargs=_RUN_LATE,
         )
 
         # One-shot: a note with no 종류별 category goes to 미분류 (₩0).
@@ -15835,6 +15845,7 @@ def main():
                 log.exception("notes category fill failed (non-fatal)")
         app.job_queue.run_once(
             _notes_category_backfill, when=90, name="notes_category_backfill",
+            job_kwargs=_RUN_LATE,
         )
         # One-shot Telegram flood-ban release notification. Today's
         # 22207s ban (logged at 2026-05-14 01:28:56 UTC) lifts at

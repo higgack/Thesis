@@ -631,6 +631,13 @@ never closes (`notes/store.py` leaked one per call this way until fixed
   stale for that row — `init()` only backfills NULL rows (i.e. ones that
   predate the column), not ones a raw UPDATE just made incorrect.
 
+- **Boot-time `run_once` jobs need `job_kwargs=_RUN_LATE`** (`bot.py`,
+  2026-12-07). `when` counts from registration, but the scheduler starts
+  after the slow boot (14 min that day); APScheduler's default 1s
+  misfire grace then drops the job with only a WARNING ("was missed by").
+  `wiki_link_fix_once` (90s) and `wiki_drain_resume` (30s) silently never
+  ran. Any new one-off boot job must pass it.
+
 ## Disk retention policies
 
 - **`data/files/`** (raw copies of ingested PDFs/docs): `_prune_old_ingested_files()`
