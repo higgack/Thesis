@@ -574,6 +574,10 @@ before re-diagnosing a stall.)
   the cause — don't batch it first.
 - **Measure by hour, split at the deploy boundary** — not by day, and never
   a cumulative `grep -c` (a 22-day total once passed for "10 stalls").
+- **Every `find_tables()` caller goes through `loaders._PDF_EXTRACT_SEM`**
+  — `notes/triage.py` didn't, so a note PDF ran a third one beside two
+  ingest PDFs (11s stalls ×2, 2026-12-07 14:14). Fixed per page. A new
+  PyMuPDF/HWP parsing path must take the same semaphore.
 - The remaining stalls are PyMuPDF table extraction. Dropping
   `PDF_EXTRACT_CONCURRENCY` 2→1 trades PDF ingest speed for fewer stalls:
   **agree it with the user first**, and it is a `.env` value, so a code

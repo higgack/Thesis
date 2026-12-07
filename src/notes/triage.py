@@ -178,11 +178,25 @@ class TriageReport:
 def triage_document(path: str | Path, **kw) -> TriageReport:
     """Open a PDF read-only and triage every page."""
     import fitz
+    # extract_signals runs find_tables() on every page — the same GIL-holding
+    # PyMuPDF work loaders.py caps with _PDF_EXTRACT_SEM. This path skipped
+    # the cap, so a note PDF ran a third find_tables beside two ingest PDFs
+    # and froze the bot 11s twice (stall dumps 2026-12-07 14:14/14:15).
+    # Taken per page, so a long note PDF never holds a slot for minutes.
+    # Only caller is notes/channel.py (to_thread, no slot held) — no
+    # re-entry on this non-reentrant semaphore.
+    try:
+        from ..ingest.loaders import _PDF_EXTRACT_SEM as _sem
+    except Exception:
+        import contextlib
+        _sem = contextlib.nullcontext()
     doc = fitz.open(str(path))
     results = []
     try:
         for page in doc:
-            results.append(triage(extract_signals(page), **kw))
+            with _sem:
+                sig = extract_signals(page)
+            results.append(triage(sig, **kw))
     finally:
         doc.close()
     return TriageReport(path=str(path), page_count=len(results), results=results)
