@@ -640,6 +640,28 @@ def find_by_normalized_title(title: str,
     return None
 
 
+def obsidian_path_for_title(title: str) -> str | None:
+    """Vault path of the newest doc whose title is EXACTLY `title`
+    (after strip). Uses the indexed title_norm column to narrow, then
+    compares the raw title, so a normalisation collision never returns
+    another document. For obsidian.fix_wikilinks (wiki source links)."""
+    t = (title or "").strip()
+    norm = _normalize_title(t)
+    if not norm:
+        return None
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT title, obsidian_path FROM documents "
+            "WHERE title_norm=? AND obsidian_path IS NOT NULL "
+            "AND obsidian_path != '' ORDER BY ingested_at DESC LIMIT 50",
+            (norm,),
+        ).fetchall()
+    for row in rows:
+        if (row["title"] or "").strip() == t:
+            return row["obsidian_path"]
+    return None
+
+
 def find_by_body_hash(body_hash: str) -> dict | None:
     """Cross-format content-level dedup. PDF and PPTX exports of the
     same source material have different file_hash but the extracted

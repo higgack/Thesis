@@ -181,6 +181,11 @@ def _md_to_html(md: str, topic_set: set[str] | None = None,
                     f'class="wiki-internal">{html.escape(clean)}</a>')
         return html.escape(clean)
 
+    def _wl_text(inner: str) -> str:
+        """[[file|title]] / [[file\\|title]] → title (what the reader
+        sees, and what the footnote URL/date maps are keyed by)."""
+        return re.split(r"\\?\|", inner, maxsplit=1)[-1].strip()
+
     def _split_sources(raw: str) -> list[str]:
         """Split '[[A]], [[B]]' or '[[A]] (1회차), [[B]] (2회차)' into
         individual source titles. Strips [[ ]] and trailing annotations."""
@@ -189,7 +194,7 @@ def _md_to_html(md: str, topic_set: set[str] | None = None,
             return []
         refs = re.findall(r"\[\[(.+?)\]\]", raw)
         if refs:
-            return [r.strip().strip("[]") for r in refs if r.strip()]
+            return [_wl_text(r).strip("[]") for r in refs if r.strip()]
         parts = [raw.strip("[] ")]
         return [p.strip() for p in parts if p.strip()]
 
@@ -218,7 +223,7 @@ def _md_to_html(md: str, topic_set: set[str] | None = None,
             t,
         )
         def _link_or_fn(m):
-            name = m.group(1)
+            name = _wl_text(m.group(1))
             clean = html.unescape(name)
             if clean in _topics:
                 return _topic_link(clean)
@@ -293,7 +298,10 @@ def _md_to_html(md: str, topic_set: set[str] | None = None,
         if line.strip().startswith("|") and "|" in line.strip()[1:]:
             _flush_bq()
             _flush_list()
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            # "\|" is Obsidian's in-table escape for [[file\|title]] links
+            # (obsidian.fix_wikilinks) — not a cell boundary.
+            cells = [c.strip() for c in
+                     re.split(r"(?<!\\)\|", line.strip().strip("|"))]
             if all(re.match(r"^[-:]+$", c) for c in cells):
                 table_has_header = True
             else:
@@ -1530,7 +1538,7 @@ def render_wiki(token: str) -> int:
     # _TPL_VERSION: bump on ANY template/CSS/JS change in this file —
     # the incremental skip means already-rendered topic pages would
     # otherwise keep old markup forever (their .md never changes).
-    _TPL_VERSION = "20"  # bumped: 🔖 Links를 Universe 앞으로
+    _TPL_VERSION = "21"  # bumped: [[파일명|제목]] 출처 링크 표시
     cache_path = config.DATA_DIR / "wiki_render_cache.json"
     fp = hashlib.sha1(
         ("|".join(all_topics) + "\x00" + token + "\x00" + _TPL_VERSION

@@ -13585,6 +13585,31 @@ async def _wiki_drain_resume(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         log.exception("wiki drain resume failed")
 
 
+async def _wiki_link_fix_once(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """One-off: rewrite wiki [[title]] source links that resolve to no
+    Obsidian file into [[file name|title]] (₩0, no LLM). Sends ONE
+    message on the run that did the work; every later boot is a silent
+    no-op (state file)."""
+    try:
+        res = await wiki.fix_links_once()
+    except Exception:
+        log.exception("wiki link fix failed")
+        return
+    if not res or not res["pages"]:
+        return   # nothing rewritten (a retry after errors stays silent)
+    try:
+        owner_id = int(os.environ.get("TELEGRAM_OWNER_ID", "0"))
+        if owner_id:
+            msg = (f"🔗 위키 출처 링크 정리: 페이지 {res['pages']}개에서 "
+                   f"링크 {res['links']:,}개를 실제 노트 파일로 연결 "
+                   f"(위키 {res['scanned']}개 검사)")
+            if res["errors"]:
+                msg += f"\n⚠️ 실패 {res['errors']}개 — 다음 재시작 때 다시 시도"
+            await ctx.bot.send_message(owner_id, msg)
+    except Exception:
+        log.exception("wiki link fix notice failed")
+
+
 async def _wiki_batch_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Hourly LLM-Wiki synthesis (P1) + 'what it learned' digest (P4,
     throttled to once/KST day) + contradiction ack-alert (P3) + daily-
@@ -13723,13 +13748,13 @@ def _wiki_md_to_tg_html(md: str) -> str:
             text = _re.sub(r"`(.+?)`", r"<code>\1</code>", text)
             # Clean source refs: (출처: [[...]]) → small
             text = _re.sub(
-                r"\(출처:\s*\[\[(.+?)\]\]\)",
+                r"\(출처:\s*\[\[(?:[^\]\n]*?\\?\|)?(.+?)\]\]\)",
                 r'<i>[📎 \1]</i>',
                 text,
             )
             # — 출처: [[...]] format
             text = _re.sub(
-                r"—\s*출처:\s*\[\[(.+?)\]\]",
+                r"—\s*출처:\s*\[\[(?:[^\]\n]*?\\?\|)?(.+?)\]\]",
                 r'<i>[📎 \1]</i>',
                 text,
             )
@@ -13748,12 +13773,12 @@ def _wiki_md_to_tg_html(md: str) -> str:
         text = _re.sub(r"\*(.+?)\*", r"<i>\1</i>", text)
         text = _re.sub(r"`(.+?)`", r"<code>\1</code>", text)
         text = _re.sub(
-            r"\(출처:\s*\[\[(.+?)\]\]\)",
+            r"\(출처:\s*\[\[(?:[^\]\n]*?\\?\|)?(.+?)\]\]\)",
             r'<i>[📎 \1]</i>',
             text,
         )
         text = _re.sub(
-            r"—\s*출처:\s*\[\[(.+?)\]\]",
+            r"—\s*출처:\s*\[\[(?:[^\]\n]*?\\?\|)?(.+?)\]\]",
             r'<i>[📎 \1]</i>',
             text,
         )
@@ -15710,6 +15735,10 @@ def main():
         # Resume wiki drain if temp budget survives a restart
         app.job_queue.run_once(_wiki_drain_resume, when=30,
                                name="wiki_drain_resume")
+        # One-off: point wiki source links at real note files (no-op once
+        # data/wiki_links_fixed.json records it). See wiki.fix_links_once.
+        app.job_queue.run_once(_wiki_link_fix_once, when=90,
+                               name="wiki_link_fix_once")
         # Hourly: check yt-dlp health (24h rolling failure rate). If
         # rate ≥ 70% over ≥ 5 attempts, fire an actionable alert.
         # Stable notify_id "yt_dlp_health" — re-arms after 7 days of

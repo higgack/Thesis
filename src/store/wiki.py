@@ -1853,6 +1853,7 @@ def _append_docs(topic: str, existing: str, docs: list[dict]) -> dict:
     section = f"\n\n---\n\n## 📌 {date_str} 업데이트\n\n" + "\n\n".join(parts) + "\n"
     page = (existing.rstrip() + section) if existing.strip() else (
         f"> {topic} 위키 페이지\n\n# {topic}\n" + section)
+    page, _ = obsidian.fix_wikilinks(page)
     p = _page_path(topic)
     if p is None:
         return {"topic": topic, "ok": False, "docs": len(docs),
@@ -1931,12 +1932,13 @@ async def _consolidate_topic(topic: str, existing: str, docs: list[dict]) -> dic
                else f"{len(existing)}→{len(page)}자")
         log.warning("wiki consolidate unusable for %s (%s) — "
                     "falling back to safe append", topic, why)
-        fallback = _append_docs(topic, existing, docs)
+        fallback = await asyncio.to_thread(_append_docs, topic, existing, docs)
         fallback["mode"] = "consolidate_guarded_append"
         fallback["error"] = (
             f"컨솔리데이션 스킵(손실 가드, {why}) — 원문 그대로 append로 대체"
         )
         return fallback
+    page, _ = await asyncio.to_thread(obsidian.fix_wikilinks, page)
     p = _page_path(topic)
     if p is None:
         return {"topic": topic, "ok": False, "docs": len(docs),
@@ -1983,7 +1985,9 @@ async def _merge_topic(topic: str, docs: list[dict],
     elif len(existing) >= max(threshold, int(base_len or 0) + min_new):
         res = await _consolidate_topic(topic, existing, docs)
     else:
-        return _append_docs(topic, existing, docs)
+        # In a thread: it writes the page and fix_wikilinks stats files
+        # and reads meta.db — none of that belongs on the event loop.
+        return await asyncio.to_thread(_append_docs, topic, existing, docs)
     if res.get("ok"):
         if res.get("mode") == "consolidate":
             p = _page_path(topic)
@@ -2012,6 +2016,62 @@ def _batch_lock() -> asyncio.Lock:
     if _BATCH_LOCK is None:   # created lazily on the running loop
         _BATCH_LOCK = asyncio.Lock()
     return _BATCH_LOCK
+
+
+# One-off (2026-12-07): rewrite every page's [[title]] source links that
+# point at no vault file into [[file name|title]] — see
+# obsidian.fix_wikilinks. Runs once per _LINKFIX_VERSION; the state file
+# is written only after the pass finishes, so a crash just re-runs it
+# (the rewrite is idempotent). Pages are versioned by the wiki's git
+# commit, so `git revert` on the vault undoes it.
+_LINKFIX_PATH = config.DATA_DIR / "wiki_links_fixed.json"
+_LINKFIX_VERSION = 1
+
+
+def _fix_all_page_links() -> dict:
+    d = _wiki_dir()
+    out = {"pages": 0, "links": 0, "scanned": 0, "errors": 0}
+    if d is None or not d.exists():
+        return out
+    for p in sorted(d.glob("*.md")):
+        out["scanned"] += 1
+        try:
+            text = p.read_text(encoding="utf-8")
+            new, n = obsidian.fix_wikilinks(text)
+            if not n or new == text:
+                continue
+            tmp = p.with_suffix(p.suffix + f".{os.getpid()}.tmp")
+            tmp.write_text(new, encoding="utf-8")
+            os.replace(tmp, p)
+            out["pages"] += 1
+            out["links"] += n
+        except Exception:
+            out["errors"] += 1
+            log.exception("wiki link fix failed for %s", p.name)
+    return out
+
+
+async def fix_links_once() -> dict | None:
+    """Returns the result on the run that did the work, else None."""
+    if not enabled() or not obsidian.enabled() or _wiki_dir() is None:
+        return None
+    st = _load_json(_LINKFIX_PATH, {})
+    if isinstance(st, dict) and st.get("v") == _LINKFIX_VERSION:
+        return None
+    async with _batch_lock():   # no batch writes a page meanwhile
+        res = await asyncio.to_thread(_fix_all_page_links)
+    if res["pages"]:
+        try:
+            await obsidian.commit_subtree(
+                "SecondBrain/Wiki",
+                f"wiki: point {res['links']} source links at note files")
+        except Exception:
+            log.exception("wiki link fix commit failed")
+    if not res["errors"]:
+        _atomic_write_json(_LINKFIX_PATH, {"v": _LINKFIX_VERSION,
+                                           "at": _now_kst_iso(), **res})
+    log.info("wiki link fix: %s", res)
+    return res
 
 
 async def run_batch(wait: bool = False) -> dict:
@@ -2541,6 +2601,7 @@ async def reintegrate_contradictions(progress_cb=None) -> dict:
             out["failed"] += 1
             out["errors"].append(f"{topic}: 출력이 너무 짧음 (손실 가드)")
             continue
+        text, _ = await _aio.to_thread(obsidian.fix_wikilinks, text)
         p = _page_path(topic)
         if p is None:
             out["failed"] += 1

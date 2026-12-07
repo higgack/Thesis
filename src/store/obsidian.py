@@ -86,6 +86,99 @@ def _slug(s: str) -> str:
     return s or "untitled"
 
 
+# ── Wiki source links → real file names (2026-12-07) ─────────────────
+# Obsidian resolves [[X]] by FILE NAME. Wiki pages cite sources as
+# [[<doc title>]], but a note's file name is _slug(title) — and before
+# ab579df _old_slug(title), which blanked . , ( ) & etc. Live count that
+# day: 10,942 of 16,014 wiki links resolved to no file, 9,095 of them to
+# a note that exists under a different name. fix_wikilinks() rewrites
+# such a link to Obsidian's alias form [[<file name>|<title>]], so the
+# page still reads the same. Links it can't place are left untouched.
+_LINK_FOLDERS = ("Web", "Papers", "YouTube", "Notes", "Misc", "Wiki")
+_WIKILINK_RE = re.compile(r"(?<!!)\[\[([^\[\]\n]+?)\]\]")
+_OLD_SAFE = re.compile(r"[^\w가-힣\- ]+")
+
+
+def _old_slug(s: str) -> str:
+    """File-name rule before ab579df, kept byte-for-byte so existing
+    notes can still be found by title."""
+    s = _OLD_SAFE.sub(" ", s).strip()
+    s = re.sub(r"\s+", " ", s)
+    return s[:80] or "untitled"
+
+
+def _stem_exists(stem: str) -> bool:
+    if not stem or "/" in stem or "\\" in stem or stem.startswith("."):
+        return False
+    base = _VAULT / "SecondBrain"
+    return any((base / f / f"{stem}.md").is_file() for f in _LINK_FOLDERS)
+
+
+def _meta_note_path(title: str) -> str | None:
+    try:
+        from . import meta
+        return meta.obsidian_path_for_title(title)
+    except Exception:
+        log.debug("meta title lookup failed", exc_info=True)
+        return None
+
+
+def _resolve_stem(title: str, lookup) -> str | None:
+    rel = lookup(title) if lookup else None
+    if rel:
+        p = _VAULT / rel
+        if p.is_file() and p.resolve().is_relative_to(_VAULT):
+            return p.stem
+    for cand in (_slug(title), _old_slug(title)):
+        if cand != title and _stem_exists(cand):
+            return cand
+    return None
+
+
+def fix_wikilinks(text: str, lookup=None) -> tuple[str, int]:
+    """Rewrite [[title]] links that resolve to no vault file into
+    [[file name|title]]. Idempotent: links that already carry a "|",
+    resolve as written, or are heading/[[자료 N]] refs are kept. Inside a
+    table row the pipe is written "\\|" (Obsidian's escape there).
+    Sync file stats + sqlite reads — call via asyncio.to_thread unless
+    the text is a handful of links."""
+    if not enabled() or not text or "[[" not in text:
+        return text, 0
+    if lookup is None:
+        lookup = _meta_note_path
+    exists: dict[str, bool] = {}
+    stems: dict[str, str | None] = {}
+    n = 0
+
+    def _ex(stem: str) -> bool:
+        if stem not in exists:
+            exists[stem] = _stem_exists(stem)
+        return exists[stem]
+
+    out = []
+    for line in text.split("\n"):
+        # Inside a table row a bare "|" would split the cell.
+        sep = "\\|" if line.lstrip().startswith("|") else "|"
+
+        def _rep(m: re.Match) -> str:
+            nonlocal n
+            t = m.group(1).strip()
+            if not t or "|" in t or re.match(r"자료\s*\d", t):
+                return m.group(0)
+            if _ex(t) or ("#" in t and _ex(t.split("#", 1)[0].strip())):
+                return m.group(0)
+            if t not in stems:
+                stems[t] = _resolve_stem(t, lookup)
+            s = stems[t]
+            if not s or s == t:
+                return m.group(0)
+            n += 1
+            return "[[" + s + sep + t + "]]"
+
+        out.append(_WIKILINK_RE.sub(_rep, line) if "[[" in line else line)
+    return "\n".join(out), n
+
+
 def _frontmatter(doc_id: str, title: str, source: str,
                  doc_type: str, tags: list[str]) -> str:
     # JSON strings are valid YAML double-quoted scalars, so a title or

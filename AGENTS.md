@@ -726,6 +726,16 @@ dedup. Never describe it as "moved to pending".
     `CONSOLIDATION_CHARS`. When the cut equalled the trigger, every rewrite
     dropped whatever lay past 30K chars, i.e. the newest appended sections.
     Don't lower the floor back to the trigger.
+- **Source links point at FILE NAMES (2026-12-07)**: Obsidian resolves
+  `[[X]]` by file name, not title. Every page write (append, consolidate,
+  `/wiki_fix`) runs `obsidian.fix_wikilinks`, which turns a `[[title]]`
+  that resolves to no file into `[[file name|title]]` (`\|` inside a
+  table row). Don't drop that call — the LLM keeps writing `[[title]]`.
+  Live before the fix: 10,942 of 16,014 links dangling. The one-off pass
+  over existing pages is `wiki.fix_links_once` (state
+  `data/wiki_links_fixed.json`; bump `_LINKFIX_VERSION` to re-run).
+  Readers of `[[…]]` (dashboard `wiki_render`, Telegram `/wiki`) show
+  the part after the pipe — a new reader must do the same.
 - **Topic split gate**: `_split_multi_topic` splits single spaces only
   when ALL fragments are known topics (index/alias); explicit delimiters
   `,;/·` always split.
