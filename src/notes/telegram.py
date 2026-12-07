@@ -684,6 +684,11 @@ def register(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(on_notemode_callback,
                                          pattern=r"^notemode:"))
     # 재시작 시 남은 방식 큐 이어서 처리 (부팅 안정화 뒤 15초).
+    # misfire_grace_time=None: `when` counts from registration, and the
+    # scheduler starts only after the slow boot — APScheduler's 1s default
+    # dropped this job ("was missed by 0:01:33", 2026-12-07), so a queue
+    # left over from a restart never resumed. Same as bot._RUN_LATE.
     app.job_queue.run_once(_resume_queue_job, when=15,
-                           name="notes_mode_queue_resume")
+                           name="notes_mode_queue_resume",
+                           job_kwargs={"misfire_grace_time": None})
     log.info("study-notes telegram handlers registered")

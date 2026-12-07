@@ -643,7 +643,9 @@ never closes (`notes/store.py` leaked one per call this way until fixed
   after the slow boot (14 min that day); APScheduler's default 1s
   misfire grace then drops the job with only a WARNING ("was missed by").
   `wiki_link_fix_once` (90s) and `wiki_drain_resume` (30s) silently never
-  ran. Any new one-off boot job must pass it.
+  ran. Any new one-off boot job must pass it — including ones outside
+  `bot.py` (`notes/telegram.py`'s `notes_mode_queue_resume` was missed
+  the same way and fixed a deploy later).
 
 ## Disk retention policies
 
