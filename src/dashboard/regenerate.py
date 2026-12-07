@@ -2394,7 +2394,7 @@ def regenerate() -> None:
         generated_at = _dt.now(_tz(_td(hours=9))).strftime("%Y-%m-%d %H:%M")
         total_qna = qna.count()
         doc_count = meta_store.count()
-        chunk_count = vector_store.chunk_count()
+        chunk_count = vector_store.chunk_count_cached()
         try:
             # Whole-table count. `days_sorted` in _render_index only sees
             # the recent(2000) page, so it under-reports past 2000 Q&As.

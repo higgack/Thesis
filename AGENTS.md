@@ -563,6 +563,13 @@ before re-diagnosing a stall.)
   `chunk_fts` must also write the map**, or those rows can never be
   deleted. The backfill runs once in `init()` when `n_fts > n_map` (10.6s
   live, 2026-09-17).
+- **Never `COUNT(*)` the `chunk_fts` FTS5 table** (2026-12-07): it reads
+  the whole index — 171s on the live 1.05M rows. `meta.init()` and
+  `fts_backfill` each did it at every boot, saturating the disk; the
+  dashboard's per-minute Chroma `count()` (Rust, holds the GIL) then
+  slowed with it and froze the bot 13–62s (8 of 9 stall dumps on
+  12-06/07). Count `chunk_fts_map` instead; init compares newest FTS
+  rowid vs `MAX(rid)`; the dashboard uses `vector.chunk_count_cached()`.
 - `ocr_cache_put` is a *victim* of that lock (queueing for one row), not
   the cause — don't batch it first.
 - **Measure by hour, split at the deploy boundary** — not by day, and never

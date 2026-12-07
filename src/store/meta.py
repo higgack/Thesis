@@ -187,16 +187,27 @@ def init():
                       "ON chunk_fts_map(doc_id)")
             # 기존 행 백필 — 한 번의 순차 스캔. 부분적으로 끝난 상태
             # (중간에 죽은 경우)도 다시 채우도록 개수로 판단한다.
-            n_map = c.execute(
-                "SELECT COUNT(*) FROM chunk_fts_map").fetchone()[0]
-            n_fts = c.execute("SELECT COUNT(*) FROM chunk_fts").fetchone()[0]
-            if n_fts > n_map:
-                log.info("chunk_fts_map 백필 시작 — %d행 (한 번만 돈다)",
-                         n_fts - n_map)
+            #
+            # 판단은 개수가 아니라 "가장 최근 rowid" 로 한다. FTS5 의
+            # COUNT(*) 는 색인 전체를 디스크에서 읽는다 — 운영 105만 행에서
+            # 171초(2026-12-07 측정). 그게 부팅마다 두 번(여기와
+            # fts_backfill) 돌면서 디스크를 독차지했고, 그사이 대시보드의
+            # Chroma count 가 GIL 을 쥔 채 느려져 봇이 20~60초씩 멈췄다
+            # (12-06·07 스톨 덤프 9건 중 8건). 모든 쓰기 경로가 매핑도 같이
+            # 쓰므로, 매핑이 FTS 의 최신 행까지 따라와 있으면 백필이 끝난
+            # 것이다. rowid 역순 LIMIT 1 은 행 하나만 읽는다.
+            r = c.execute("SELECT rowid FROM chunk_fts "
+                          "ORDER BY rowid DESC LIMIT 1").fetchone()
+            top_fts = r[0] if r else 0
+            top_map = c.execute("SELECT COALESCE(MAX(rid), 0) "
+                                "FROM chunk_fts_map").fetchone()[0]
+            if top_fts > top_map:
+                log.info("chunk_fts_map 백필 시작 — FTS rowid %d > 매핑 %d "
+                         "(한 번만 돈다)", top_fts, top_map)
                 c.execute(
                     "INSERT OR REPLACE INTO chunk_fts_map(cid, rid, doc_id) "
                     "SELECT cid, rowid, doc_id FROM chunk_fts")
-                log.info("chunk_fts_map 백필 완료 — %d행", n_fts)
+                log.info("chunk_fts_map 백필 완료")
         except sqlite3.OperationalError as e:
             # FTS5 가 아예 없는 환경. 매핑도 의미가 없으니 조용히 넘어간다.
             log.warning("chunk_fts_map 준비 실패 (%s)", e)
@@ -382,10 +393,15 @@ def fts_delete_docs(doc_ids: list[str]) -> None:
 
 
 def fts_count() -> int:
-    """Row count, or -1 when FTS5 is unavailable (signals 'skip keyword')."""
+    """Row count, or -1 when FTS5 is unavailable (signals 'skip keyword').
+
+    Counts chunk_fts_map (one row per indexed cid, PRIMARY KEY b-tree), not
+    chunk_fts: an FTS5 COUNT(*) reads the whole index — 171s on the live
+    1.05M rows (2026-12-07), at every boot, starving the bot. See init()."""
     with _conn() as c:
         try:
-            return c.execute("SELECT count(*) FROM chunk_fts").fetchone()[0]
+            return c.execute(
+                "SELECT count(*) FROM chunk_fts_map").fetchone()[0]
         except sqlite3.OperationalError:
             return -1
 

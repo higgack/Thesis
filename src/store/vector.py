@@ -324,6 +324,24 @@ def chunk_count() -> int:
     return _collection.count()
 
 
+_COUNT_CACHE: tuple[float, int] | None = None
+
+
+def chunk_count_cached(max_age: float = 600.0) -> int:
+    """chunk_count() reused for up to `max_age` seconds. For the dashboard,
+    which asks every minute: Chroma 1.x's count runs in Rust while holding
+    the GIL, so whenever it is slowed (disk busy) the whole bot stalls with
+    it — it was in 8 of 9 stall dumps on 2026-12-06/07. /status still calls
+    chunk_count() for a live number."""
+    global _COUNT_CACHE
+    now = time.monotonic()
+    if _COUNT_CACHE and now - _COUNT_CACHE[0] < max_age:
+        return _COUNT_CACHE[1]
+    n = _collection.count()
+    _COUNT_CACHE = (now, n)
+    return n
+
+
 def chunk_counts(doc_ids: list[str]) -> dict[str, int]:
     """Map doc_id → chunk count. Single ChromaDB metadata-only query
     so /find can label every result with its size (e.g. '35청크')
