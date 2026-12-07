@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import re
@@ -32,7 +33,16 @@ _FOLDERS = {
     "text": "Notes",
     "paper": "Papers",
 }
-_SAFE = re.compile(r"[^\w가-힣\- ]+")
+# Characters Obsidian can't keep in a file name or that break a
+# [[wikilink]] (help.obsidian.md/links; obsidianmd/obsidian-skills,
+# obsidian-markdown). Only these are stripped — the old allow-list
+# `[^\w가-힣\- ]` also dropped . , ( ) & ' etc., so the file name stopped
+# matching the title and the wiki's `— 출처: [[제목]]` links (wiki.py)
+# never resolved in Obsidian, which links by FILE NAME, not by title.
+_UNSAFE = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f]+')
+# Linux caps a file name at 255 BYTES. 80 Korean chars were 240 bytes,
+# and "-<id6>.md.<pid>.tmp" pushed that past the cap (ENAMETOOLONG).
+_NAME_MAX_BYTES = 180
 
 
 def enabled() -> bool:
@@ -69,20 +79,24 @@ def _git(*args: str, cwd: Path | None = None,
 
 
 def _slug(s: str) -> str:
-    s = _SAFE.sub(" ", s).strip()
-    s = re.sub(r"\s+", " ", s)
-    return s[:80] or "untitled"
+    s = _UNSAFE.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).lstrip(". ").rstrip()  # no hidden file
+    b = s.encode("utf-8")[:_NAME_MAX_BYTES]
+    s = b.decode("utf-8", "ignore").strip()
+    return s or "untitled"
 
 
 def _frontmatter(doc_id: str, title: str, source: str,
                  doc_type: str, tags: list[str]) -> str:
-    safe_title = title.replace('"', "'")
+    # JSON strings are valid YAML double-quoted scalars, so a title or
+    # source with ": ", " #", a backslash or a newline can't break the
+    # properties block (it used to: `source: tg-doc:1:Q3: 실적.pdf`).
     yaml_tags = "\n".join(f"  - {t}" for t in tags)
     return (
         "---\n"
         f"id: {doc_id}\n"
-        f'title: "{safe_title}"\n'
-        f"source: {source}\n"
+        f"title: {json.dumps(title, ensure_ascii=False)}\n"
+        f"source: {json.dumps(source, ensure_ascii=False)}\n"
         f"type: {doc_type}\n"
         f"ingested: {date.today().isoformat()}\n"
         f"tags:\n{yaml_tags}\n"
