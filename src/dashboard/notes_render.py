@@ -203,13 +203,14 @@ box-shadow:0 6px 20px rgba(0,0,0,.18)}
 .catmenu .cat{cursor:pointer;border:1px solid transparent;font:inherit;
 font-size:12.5px;padding:4px 10px}
 .catmenu .cat.cur{border-color:var(--accent)}
-.ndel{cursor:pointer;background:rgba(148,163,184,.18);
+.ndel,.nedit{cursor:pointer;background:rgba(148,163,184,.18);
 border:1px solid rgba(148,163,184,.32);color:var(--muted);font-size:15px;
 line-height:1;padding:5px 9px;border-radius:8px;transition:.12s}
 .ndel:hover{background:rgba(239,68,68,.18);border-color:rgba(239,68,68,.55);
 color:#ef4444;transform:translateY(-1px)}
-[data-theme=dark] .ndel{background:rgba(71,85,105,.45);
+[data-theme=dark] .ndel,[data-theme=dark] .nedit{background:rgba(71,85,105,.45);
 border-color:rgba(100,116,139,.55);color:#cbd5e1}
+.nedit:hover{border-color:var(--accent);color:var(--accent);transform:translateY(-1px)}
 .note-row.removing{opacity:0;transform:scale(.97);transition:.2s}
 /* 월/일 접기 섹션 (2026-09-16). 색은 전부 DESIGN.md 토큰 — 새 색을
    지어내면 preflight 섹션 7이 잡는다. */
@@ -809,6 +810,26 @@ _INDEX_JS = r"""
         });
     });
   });
+  // ✏ 제목 바꾸기 (2026-12-08, same prompt shape as the 🔖 Links page).
+  // The server locks the title so a re-learn (resync) keeps it.
+  document.querySelectorAll('.nedit').forEach(function(btn){
+    btn.addEventListener('click', function(e){
+      e.preventDefault(); e.stopPropagation();
+      var row = btn.closest('.note-row'); var id = row && row.dataset.id;
+      var a = row && row.querySelector('.t');
+      if(!id || !a) return;
+      var v = prompt('제목', a.textContent);
+      if(v === null) return;
+      v = v.trim();
+      if(!v || v === a.textContent) return;
+      fetch('/'+token+'/notes/'+encodeURIComponent(id)+'/title',
+        {method:'POST', headers:{'content-type':'application/json'},
+         body: JSON.stringify({title: v})})
+        .then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
+        .then(function(j){ a.textContent = j.title || v; applyFilter(); })
+        .catch(function(err){ alert('제목 변경 실패: '+err.message); });
+    });
+  });
   document.querySelectorAll('.ndel').forEach(function(btn){
     btn.addEventListener('click', function(e){
       e.preventDefault(); e.stopPropagation();
@@ -1038,6 +1059,7 @@ def _render_index(token: str, notes: list[dict],
             f"{_esc(cat)}</span>"
             f"<span class='stype'>{_esc(n.get('source_type') or '')}</span>"
             f"<span class='meta'>학습 {_esc(learned)}</span>"
+            f"<button class='nedit' type='button' title='제목 바꾸기'>✏</button>"
             f"<button class='ndel' type='button' title='노트 삭제'>🗑</button>"
             f"</div>"
         ))
@@ -1244,7 +1266,7 @@ def render_notes(token: str) -> int:
         # without touching `updated`).
         import hashlib as _hl
         _row_fp = _hl.sha1("\x00".join(
-            f"{n.get('id')}\x01{n.get('category') or ''}"
+            f"{n.get('id')}\x01{n.get('title') or ''}\x01{n.get('category') or ''}"
             f"\x01{n.get('important') or 0}\x01{n.get('is_read') or 0}"
             f"\x01{n.get('next_due') or ''}\x01{n.get('reps') or 0}"
             f"\x01{n.get('mode') or ''}"
@@ -1316,7 +1338,9 @@ def render_notes(token: str) -> int:
                 _md_mt = Path(full.get("md_path") or "").stat().st_mtime_ns
             except OSError:
                 _md_mt = 0
-            stamp = f"{n.get('updated') or ''}:{_md_mt}"
+            # title rides along: the dashboard ✏ rename changes neither
+            # `updated` nor the .md, so the page's <title> stayed old.
+            stamp = f"{n.get('updated') or ''}:{_md_mt}:{n.get('title') or ''}"
             fname = base / f"note-{n['id']}.html"
             if _PAGE_STAMPS.get(n["id"]) == stamp and fname.exists():
                 continue

@@ -75,7 +75,8 @@ def init_db() -> None:
               category TEXT DEFAULT '',
               category_locked INTEGER DEFAULT 0,
               important INTEGER DEFAULT 0,
-              is_read INTEGER DEFAULT 0
+              is_read INTEGER DEFAULT 0,
+              title_locked INTEGER DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS note_srs (
               note_id TEXT PRIMARY KEY,
@@ -119,6 +120,11 @@ def init_db() -> None:
                       "INTEGER DEFAULT 0")
         if "important" not in cols:
             c.execute("ALTER TABLE notes ADD COLUMN important INTEGER DEFAULT 0")
+        if "title_locked" not in cols:
+            # 대시보드 ✏ 제목 바꾸기(2026-12-08): 사용자가 고친 제목은
+            # 재학습(resync_note)이 덮어쓰지 않는다.
+            c.execute("ALTER TABLE notes ADD COLUMN title_locked "
+                      "INTEGER DEFAULT 0")
         if "is_read" not in cols:
             # 읽음(체크) 표시 — 중요(★)와 독립. 대시보드 카드가
             # ★만=주황, ✓만=초록, 둘 다=파랑으로 색을 바꾼다 (2026-09-02).
@@ -268,7 +274,9 @@ def resync_note(note_id: str, *, title: str, md: str, questions: list[dict],
             return False
         _atomic_write_text(md_path, md or "")
         now = _now()
-        c.execute("UPDATE notes SET title=?, updated=?, cost_krw=?, "
+        # A title the owner set on the dashboard (title_locked) survives.
+        c.execute("UPDATE notes SET title=CASE WHEN COALESCE(title_locked,0)"
+                  "=1 THEN title ELSE ? END, updated=?, cost_krw=?, "
                   "gen_seconds=? WHERE id=?",
                   (title or note_id, now, float(cost_krw or 0.0),
                    float(gen_seconds or 0.0), note_id))

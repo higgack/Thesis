@@ -100,6 +100,9 @@ _NOTE_CATS = ("미분류", "종목", "산업", "전략", "투자론", "스터디
 _NOTE_IMPORTANT_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/notes/(.+)/important/?$")
 # Study-note 읽음 표시 토글: POST /<token>/notes/<id>/read {read:bool}
 _NOTE_READ_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/notes/(.+)/read/?$")
+# Study-note 제목 바꾸기: POST /<token>/notes/<id>/title {title:str}
+_NOTE_TITLE_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/notes/(.+)/title/?$")
+_NOTE_TITLE_MAX = 200
 _ASK_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ask/?$")
 _ASK_GET_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ask/(\d+)/?$")
 # GET /<token>/kg/entity?e=<name> → all edges for an entity (full degree set,
@@ -828,6 +831,10 @@ class Handler(SimpleHTTPRequestHandler):
         if mr:
             self._set_note_read(mr.group(1), unquote(mr.group(2)))
             return
+        mt = _NOTE_TITLE_RE.match(self.path)
+        if mt:
+            self._set_note_title(mt.group(1), unquote(mt.group(2)))
+            return
         mq = _QNA_IMPORTANT_RE.match(self.path)
         if mq:
             self._set_qna_important(mq.group(1), int(mq.group(2)))
@@ -980,6 +987,47 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(500, f"set failed: {e}")
             return
         self._send_json({"ok": True, "read": bool(is_read)})
+
+    def _set_note_title(self, token: str, nid: str):
+        """Rename a note from the dashboard ✏ button (2026-12-08, like the
+        🔖 Links page). Sets title_locked=1 so a re-learn keeps it. Only the
+        notes row changes — the note id (slug), .md file and memos stay.
+        sqlite-only (mirrors _set_note_important)."""
+        if not _TOKEN or not _eq(token, _TOKEN):
+            self.send_error(403, "forbidden")
+            return
+        try:
+            length = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 4000:
+            self._send_json({"error": "빈 요청"}, 400)
+            return
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            title = " ".join(str(data.get("title") or "").split())
+        except Exception:
+            self._send_json({"error": "잘못된 요청"}, 400)
+            return
+        if not title or len(title) > _NOTE_TITLE_MAX:
+            self._send_json({"error": f"제목은 1~{_NOTE_TITLE_MAX}자"}, 400)
+            return
+        try:
+            with _notes_conn() as c:
+                _ensure_column(c, "notes", "title_locked",
+                               "INTEGER DEFAULT 0")
+                n = c.execute(
+                    "UPDATE notes SET title=?, title_locked=1 WHERE id=?",
+                    (title, nid)).rowcount
+            if not n:
+                self.send_error(404)
+                return
+            log.info("note %s title → %r (locked)", nid, title)
+        except Exception as e:
+            log.exception("note title set failed")
+            self.send_error(500, f"set failed: {e}")
+            return
+        self._send_json({"ok": True, "title": title})
 
     def _set_mark(self, token: str):
         """Generic 중요 표시 토글 for wiki pages / KG edges via the shared
