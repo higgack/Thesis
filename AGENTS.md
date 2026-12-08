@@ -356,6 +356,11 @@ every keystroke — cursor move, delete, save, quit, intermediate prompts;
 output. Never "open editor and remove the line" / "save and exit" /
 "should work now".
 
+- **The VM host clock is KST; the containers and every log stamp are UTC.**
+  `docker logs --since/--until` reads a time without a zone as HOST local
+  time, so `--since 2026-12-08T04:26:30` returned 12-07 19:26 UTC logs
+  (2026-12-08). Always write the `Z`: `--since 2026-12-08T04:26:30Z`.
+
 ## Automation-first
 
 "from now on / 매번 / 항상 / 자동으로 / 알아서" → APScheduler hook (this
@@ -569,7 +574,20 @@ before re-diagnosing a stall.)
   dashboard's per-minute Chroma `count()` (Rust, holds the GIL) then
   slowed with it and froze the bot 13–62s (8 of 9 stall dumps on
   12-06/07). Count `chunk_fts_map` instead; init compares newest FTS
-  rowid vs `MAX(rid)`; the dashboard uses `vector.chunk_count_cached()`.
+  rowid vs `MAX(rid)`; the dashboard counts `chunk_fts_map` (2026-12-08;
+  `vector.chunk_count_cached()` only as the FTS5-missing fallback).
+- **Chroma 1.5.9's `add`/`upsert`/`update`/`delete`/`count` hold the GIL
+  for the whole call** (`rust/python_bindings/src/bindings.rs`: `block_on`
+  without `allow_threads`; only `get`/`query` release it). So a slow one
+  freezes the WHOLE bot, stall dumper included — a dump reading `silent
+  57s` while polling every 3s means the dumper itself was frozen. Inside
+  `add`, every `sync_threshold` items Chroma rewrites the whole HNSW index
+  (6.7GB, 2026-12-08: frozen 13:27:33–13:28:30 KST, file mtimes in that
+  window). `vector.py` raises it 1000→10000 at import (`CHROMA_SYNC_THRESHOLD`)
+  — 10× rarer, not shorter; unsaved items replay from Chroma's log on open.
+  It must run before the first Chroma call, or the loaded segment keeps
+  the old value until restart. The real fix is Chroma in its own process
+  (not done; RAM split + deploy changes — ask the owner).
 - `ocr_cache_put` is a *victim* of that lock (queueing for one row), not
   the cause — don't batch it first.
 - **Measure by hour, split at the deploy boundary** — not by day, and never

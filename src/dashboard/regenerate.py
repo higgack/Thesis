@@ -2394,7 +2394,14 @@ def regenerate() -> None:
         generated_at = _dt.now(_tz(_td(hours=9))).strftime("%Y-%m-%d %H:%M")
         total_qna = qna.count()
         doc_count = meta_store.count()
-        chunk_count = vector_store.chunk_count_cached()
+        # Counted from meta.db's chunk_fts_map, not Chroma: Chroma 1.5.9's
+        # count() holds the GIL for the whole call, so a slow one froze the
+        # bot (14s, 2026-12-08). Reads ~1% below Chroma's count (1.05M vs
+        # 1.06M on 2026-12-07); /status and /usage still ask Chroma.
+        # Chroma only when FTS5 is unavailable (-1).
+        chunk_count = meta_store.fts_count()
+        if chunk_count < 0:
+            chunk_count = vector_store.chunk_count_cached()
         try:
             # Whole-table count. `days_sorted` in _render_index only sees
             # the recent(2000) page, so it under-reports past 2000 Q&As.

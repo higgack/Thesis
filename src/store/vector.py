@@ -41,6 +41,26 @@ _client = chromadb.PersistentClient(
 _collection = _client.get_or_create_collection(
     name=COLLECTION_NAME, metadata={"hnsw:space": "cosine"}
 )
+# Chroma rewrites the WHOLE HNSW index to disk (6.7GB data_level0.bin on
+# 2026-12-08) every `sync_threshold` added items, inside collection.add —
+# and 1.5.9's add/count/delete hold the GIL for the whole call (Rust
+# bindings.rs: block_on without allow_threads). Default 1000 froze the
+# bot 57s on 2026-12-08 13:27 KST. 10000 makes it 10x rarer, not shorter.
+# Unsaved items stay in Chroma's sqlite log and replay on the next open
+# (tested on 1.5.9), so a restart loses nothing; boot replays more.
+# Must run before the first add/count/query: a segment already loaded in
+# this process keeps the old value until restart (tested).
+_SYNC_THRESHOLD = max(1000, int(os.getenv("CHROMA_SYNC_THRESHOLD", "10000")))
+try:
+    _hnsw_cfg = (_collection.configuration_json or {}).get("hnsw") or {}
+    if _hnsw_cfg.get("sync_threshold") != _SYNC_THRESHOLD:
+        _collection.modify(
+            configuration={"hnsw": {"sync_threshold": _SYNC_THRESHOLD}})
+        log.info("chroma hnsw sync_threshold %s -> %d",
+                 _hnsw_cfg.get("sync_threshold"), _SYNC_THRESHOLD)
+except Exception:
+    log.exception("chroma sync_threshold update failed; keeping current")
+
 log.info("vector collection=%s (backend=%s, dim=%d, dir=%s)", COLLECTION_NAME,
          _EMBED_BACKEND, _cm.active_dim(), _cm.active_dir().name)
 
