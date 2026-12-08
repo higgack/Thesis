@@ -807,6 +807,14 @@ dedup. Never describe it as "moved to pending".
   `wiki/_nav.js` (served gzipped by `server.py`), and a topic-set change
   re-renders only pages whose .md mentions an added/removed name (autolinks).
   Don't inline the sidebar again or put the topic list back into `fp`.
+- **An idle `render_wiki` call must stay cheap (2026-12-08)**: with nothing
+  stale it still parsed the 11.9MB `wiki_render_cache.json` (1.07s), dumped
+  it again (0.32s) and rebuilt the 13.3MB wiki `index.html` every tick
+  (3–6s/tick live). The parsed cache is now held in memory keyed on the
+  file's mtime+size, the file is written only when entries changed, and
+  `index.html` only when `_WIKI_INDEX_SIG` (cache key, wiki_index.json,
+  lint file, stats, KST hour) moved. A new input to the index page must
+  join that signature, or it will stop updating.
 - **Topic split gate**: `_split_multi_topic` splits single spaces only
   when ALL fragments are known topics (index/alias); explicit delimiters
   `,;/·` always split.

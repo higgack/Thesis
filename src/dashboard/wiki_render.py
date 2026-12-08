@@ -59,6 +59,23 @@ _MAX_PAGES_PER_CALL = max(1, int(os.getenv("WIKI_RENDER_PAGES_PER_TICK", "200"))
 _REBUILD_GAP_SEC = max(0, int(os.getenv("WIKI_RENDER_REBUILD_GAP_SEC", "240")))
 _rebuild_next_at = 0.0
 
+# An idle call (nothing stale) used to cost seconds of GIL-held CPU every
+# tick: wiki_render_cache.json (11.9MB, search text for ~3,450 topics) was
+# parsed (1.07s) and re-dumped (0.32s), and the 13.3MB wiki index.html was
+# rebuilt and rewritten (live, 2026-12-08). The parsed cache is kept here
+# keyed on the file's (mtime_ns, size); the file and index.html are only
+# rewritten when their inputs moved (_WIKI_INDEX_SIG).
+_CACHE_MEM: dict = {"key": None, "data": None}
+_WIKI_INDEX_SIG: str | None = None
+
+
+def _file_key(path: Path):
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
 
 def _topic_autolink_re(topics: set[str]):
     if not topics:
@@ -1593,14 +1610,20 @@ def render_wiki(token: str) -> int:
     fp = hashlib.sha1(
         (token + "\x00" + _TPL_VERSION).encode("utf-8")
     ).hexdigest()
+    global _WIKI_INDEX_SIG
     cache: dict = {}
-    try:
-        if cache_path.exists():
-            cache = json.loads(cache_path.read_text(encoding="utf-8"))
-        if not isinstance(cache, dict):
+    cache_key = _file_key(cache_path)
+    if cache_key is not None and _CACHE_MEM["key"] == cache_key:
+        cache = _CACHE_MEM["data"]
+    else:
+        try:
+            if cache_key is not None:
+                cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            if not isinstance(cache, dict):
+                cache = {}
+        except Exception:
             cache = {}
-    except Exception:
-        cache = {}
+        _CACHE_MEM["key"], _CACHE_MEM["data"] = cache_key, cache
     entries: dict = cache.get("entries") if isinstance(cache.get("entries"), dict) else {}
     prev_topics = cache.get("topics")
     full = cache.get("fp") != fp or not isinstance(prev_topics, list)
@@ -1868,23 +1891,44 @@ def render_wiki(token: str) -> int:
         "fix_total": fix_total,
     }
 
-    index_html = _render_index_page(topics_data, token, wiki_stats)
-    idx_file = target / "index.html"
-    tmp_file = target / f"index.html.{pid}.tmp"
-    tmp_file.write_text(index_html, encoding="utf-8")
-    os.replace(tmp_file, idx_file)
+    # Cache first: its (mtime_ns, size) feeds the index signature below.
+    # Entries carry each topic's md mtime, excerpt, search text and mark
+    # fingerprint, so "entries unchanged" means no page and no ★/memo moved.
+    new_cache = {"fp": fp, "topics": all_topics, "entries": new_entries}
+    if (cache.get("fp") != fp or cache.get("topics") != all_topics
+            or entries != new_entries or cache_key is None):
+        try:
+            cache_tmp = cache_path.with_name(f"{cache_path.name}.{pid}.tmp")
+            cache_tmp.write_text(json.dumps(new_cache, ensure_ascii=False),
+                                 encoding="utf-8")
+            os.replace(cache_tmp, cache_path)
+            cache_key = _file_key(cache_path)
+            _CACHE_MEM["key"], _CACHE_MEM["data"] = cache_key, new_cache
+        except Exception:
+            cache_key = None   # forces the index to re-render next call too
+            log.exception("wiki render cache save failed (render still ok)")
 
-    try:
-        cache_tmp = cache_path.with_name(f"{cache_path.name}.{pid}.tmp")
-        cache_tmp.write_text(
-            json.dumps({"fp": fp, "topics": all_topics,
-                        "entries": new_entries},
-                       ensure_ascii=False),
-            encoding="utf-8",
-        )
-        os.replace(cache_tmp, cache_path)
-    except Exception:
-        log.exception("wiki render cache save failed (render still ok)")
+    # index.html inputs: the cache above (cards, ★/memo), wiki_index.json
+    # (title/docs/updated/created), the stats, the lint panel, and the KST
+    # hour for the 7-day New/Recent badges (≤1h late is fine). Deferred
+    # pages read their excerpt from .md, so a rebuild in progress always
+    # re-renders (the cache changes on every chunk anyway).
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    idx_sig = None
+    if cache_key is not None and not deferred:
+        idx_sig = hashlib.sha1(repr((
+            fp, cache_key, _file_key(idx_path),
+            _file_key(config.DATA_DIR / "wiki_lint.json"),
+            sorted(wiki_stats.items()),
+            _dt.now(_tz(_td(hours=9))).strftime("%Y-%m-%d %H"),
+        )).encode("utf-8")).hexdigest()
+    idx_file = target / "index.html"
+    if idx_sig is None or idx_sig != _WIKI_INDEX_SIG or not idx_file.exists():
+        index_html = _render_index_page(topics_data, token, wiki_stats)
+        tmp_file = target / f"index.html.{pid}.tmp"
+        tmp_file.write_text(index_html, encoding="utf-8")
+        os.replace(tmp_file, idx_file)
+        _WIKI_INDEX_SIG = idx_sig
 
     if deferred:
         _rebuild_next_at = time.monotonic() + _REBUILD_GAP_SEC
