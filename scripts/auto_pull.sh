@@ -180,6 +180,45 @@ check_heartbeat() {
 CPU_STATE_FILE="/tmp/thesis_cpu_high_count"
 CPU_THRESHOLD_PCT=90
 CPU_CONSECUTIVE_NEEDED=5   # auto_pull.sh runs every ~60s → ~5분 연속 과부하
+# Average over the minute, not a one-second snapshot (2026-12-08).
+# `docker stats --no-stream` samples ~1s, at the same second of every
+# minute. The dashboard refresh started at :57 and ran ~6s, so five
+# samples in a row landed inside it and read ~100% — the bot was healthy
+# (scheduler on time, no stall dump, 0.26% one second later) and got
+# force-restarted anyway. The fix reads the container's cumulative CPU
+# time from its cgroup and divides the change by the elapsed seconds.
+# Same scale as docker stats (100 = one full core), so the threshold
+# keeps its meaning. State: "<container StartedAt> <usec> <epoch>".
+CPU_SAMPLE_FILE="/tmp/thesis_cpu_sample"
+CPU_SAMPLE_MIN_SEC=30      # closer than this → too noisy, keep old baseline
+CPU_SAMPLE_MAX_SEC=180     # older than this (deploy/mute gap) → re-baseline
+
+# Cumulative CPU time of thesis-bot-1 in microseconds, from its cgroup.
+# v2: /proc/<pid>/cgroup "0::<path>" → <root><path>/cpu.stat usage_usec.
+# v1: the cpuacct line → cpuacct.usage (ns). Prints nothing and returns 1
+# when neither is readable; the caller then falls back to docker stats.
+# A path of "/" is refused: that is the HOST's total, not the container's.
+container_cpu_usec() {
+    local pid path d
+    pid=$(timeout 10 docker inspect -f '{{.State.Pid}}' thesis-bot-1 2>/dev/null)
+    case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
+    path=$(awk -F: '$1=="0"{print $3; exit}' "/proc/$pid/cgroup" 2>/dev/null)
+    if [ -n "$path" ] && [ "$path" != "/" ] && [ -r "/sys/fs/cgroup${path}/cpu.stat" ]; then
+        awk '$1=="usage_usec"{print $2; f=1; exit} END{exit !f}' \
+            "/sys/fs/cgroup${path}/cpu.stat" 2>/dev/null && return 0
+    fi
+    path=$(awk -F: '$2 ~ /(^|,)cpuacct(,|$)/{print $3; exit}' "/proc/$pid/cgroup" 2>/dev/null)
+    if [ -n "$path" ] && [ "$path" != "/" ]; then
+        for d in /sys/fs/cgroup/cpuacct /sys/fs/cgroup/cpu,cpuacct; do
+            if [ -r "$d$path/cpuacct.usage" ]; then
+                awk '{printf "%.0f\n", $1 / 1000; f=1} END{exit !f}' \
+                    "$d$path/cpuacct.usage" 2>/dev/null && return 0
+            fi
+        done
+    fi
+    return 1
+}
+
 check_cpu_overload() {
     local status
     status=$(docker inspect -f '{{.State.Status}}' thesis-bot-1 2>/dev/null || echo missing)
@@ -214,9 +253,33 @@ check_cpu_overload() {
         fi
     fi
 
-    local cpu cpu_int count
-    cpu=$(docker stats --no-stream --format "{{.CPUPerc}}" thesis-bot-1 2>/dev/null | tr -d '%')
-    [ -n "$cpu" ] || return 0
+    local cpu="" cpu_int count usec now dt p_key="" p_usec="" p_ts=""
+    now=$(date +%s)
+    if usec=$(container_cpu_usec) && [ -n "$usec" ]; then
+        read -r p_key p_usec p_ts 2>/dev/null < "$CPU_SAMPLE_FILE" || true
+        case "$p_usec$p_ts" in ''|*[!0-9]*) p_key="" ;; esac
+        # Same container (StartedAt) as the baseline → average since then.
+        if [ -n "$p_key" ] && [ "$p_key" = "${started_at:-?}" ]; then
+            dt=$(( now - p_ts ))
+            # A run soon after the last one (lock released early) would
+            # average over a few seconds — the very bug being fixed. Keep
+            # the older baseline and measure on the next run.
+            [ "$dt" -ge "$CPU_SAMPLE_MIN_SEC" ] || return 0
+            if [ "$dt" -le "$CPU_SAMPLE_MAX_SEC" ] && [ "$usec" -ge "$p_usec" ]; then
+                cpu=$(awk -v d="$(( usec - p_usec ))" -v t="$dt" \
+                    'BEGIN{printf "%.2f", d / (t * 10000)}')
+            fi
+        fi
+        printf '%s %s %s\n' "${started_at:-?}" "$usec" "$now" > "${CPU_SAMPLE_FILE}.tmp" \
+            && mv -f "${CPU_SAMPLE_FILE}.tmp" "$CPU_SAMPLE_FILE"
+        # First sample, new container or a long gap: baseline only. The
+        # high-count is left as is; the next minute decides.
+        [ -n "$cpu" ] || return 0
+    else
+        # cgroup unreadable → the old one-second snapshot, as before.
+        cpu=$(docker stats --no-stream --format "{{.CPUPerc}}" thesis-bot-1 2>/dev/null | tr -d '%')
+        [ -n "$cpu" ] || return 0
+    fi
     cpu_int=${cpu%.*}
     case "$cpu_int" in ''|*[!0-9]*) return 0 ;; esac
     count=$(cat "$CPU_STATE_FILE" 2>/dev/null || echo 0)
@@ -230,7 +293,7 @@ check_cpu_overload() {
 
     if [ "$count" -ge "$CPU_CONSECUTIVE_NEEDED" ]; then
         echo "===== $(date) — CPU ${cpu}% sustained ${count}회 연속 → 강제 재시작 =====" >>"$LOG"
-        notify "🚨 thesis-bot CPU ${cpu}% ${CPU_CONSECUTIVE_NEEDED}분+ 지속 — 텔레그램 응답 불가 상태로 판단, 자동 재시작 진행"
+        notify "🚨 thesis-bot CPU ${cpu}% (1분 평균) ${CPU_CONSECUTIVE_NEEDED}분+ 지속 — 텔레그램 응답 불가 상태로 판단, 자동 재시작 진행"
         capture_hang_diag "cpu-${cpu_int}pct"
         docker compose --profile local-api up -d --force-recreate bot >>"$LOG" 2>&1
         echo 0 > "$CPU_STATE_FILE"

@@ -2290,6 +2290,52 @@ _FIRST_RUN = True
 # page still showed the old/empty text, and pressing 저장 there POSTed
 # that stale text over the real memo.
 _DETAIL_MARK_FP: dict[str, str] = {}
+# Fingerprint of everything the archive index / commands page was last
+# rendered from (2026-12-08). Both pages were rebuilt on every 15s tick
+# even when nothing changed; the index alone is ~2000 cards. Each tick
+# took 6–7s on the live VM (one core ~45% of the time), and because a
+# tick started at :57 and ran past :03 every minute, auto_pull.sh's
+# once-a-minute CPU sample hit it five times running and force-restarted
+# a healthy bot (2026-12-08 20:03 KST). The KST minute is part of both
+# keys, so the "generated at" stamp still moves at most once a minute.
+_INDEX_SIG: str | None = None
+_CMD_SIG: str | None = None
+# Per-stage wall time, summed and logged once per _STAGE_LOG_EVERY when
+# the slowest run in the window took ≥ _STAGE_LOG_MIN_SEC — so the next
+# "why is the dashboard slow" question is answered by docker logs, not
+# by guessing (the stages are invisible otherwise: none of them log).
+_STAGE_SUM: dict[str, float] = {}
+_STAGE_TICKS = 0
+_STAGE_MAX = 0.0
+_STAGE_SINCE = 0.0
+_STAGE_LOG_EVERY = 300.0
+_STAGE_LOG_MIN_SEC = 2.0
+
+
+def _note_stages(stages: list[tuple[str, float]], total: float) -> None:
+    global _STAGE_TICKS, _STAGE_MAX, _STAGE_SINCE
+    now = time.monotonic()
+    if not _STAGE_SINCE:
+        _STAGE_SINCE = now
+    for name, sec in stages:
+        _STAGE_SUM[name] = _STAGE_SUM.get(name, 0.0) + sec
+    _STAGE_TICKS += 1
+    _STAGE_MAX = max(_STAGE_MAX, total)
+    if now - _STAGE_SINCE < _STAGE_LOG_EVERY:
+        return
+    if _STAGE_MAX >= _STAGE_LOG_MIN_SEC:
+        n = _STAGE_TICKS
+        avg = sum(_STAGE_SUM.values()) / n
+        ranked = sorted(_STAGE_SUM.items(), key=lambda kv: -kv[1])
+        detail = " · ".join(f"{k} {v / n:.2f}s" for k, v in ranked
+                            if v / n >= 0.05)
+        log.info("dashboard regenerate: %d run(s) in %.0fs, avg %.2fs, "
+                 "max %.2fs — avg per stage: %s", n, now - _STAGE_SINCE,
+                 avg, _STAGE_MAX, detail or "-")
+    _STAGE_SUM.clear()
+    _STAGE_TICKS = 0
+    _STAGE_MAX = 0.0
+    _STAGE_SINCE = now
 
 
 def regenerate() -> None:
@@ -2316,7 +2362,7 @@ def regenerate() -> None:
     # IMPORT time, so every dashboard tick failed before running a line.
     # ast.parse does not catch this class (it is a symtable-stage error);
     # preflight now compile()s changed files for exactly this reason.
-    global _FIRST_RUN, _LOCK_SINCE, _LOCK_WARNED_AT
+    global _FIRST_RUN, _LOCK_SINCE, _LOCK_WARNED_AT, _INDEX_SIG, _CMD_SIG
     token = (os.getenv("DASHBOARD_TOKEN", "") or "").strip()
     if not token:
         log.warning("DASHBOARD_TOKEN unset; static dashboard skipped")
@@ -2338,6 +2384,14 @@ def regenerate() -> None:
             log.debug("dashboard regenerate already running; skipping this tick")
         return
     _LOCK_SINCE = time.monotonic()
+    _lap_at = [_LOCK_SINCE]
+    stages: list[tuple[str, float]] = []
+
+    def _lap(name: str) -> None:
+        now = time.monotonic()
+        stages.append((name, now - _lap_at[0]))
+        _lap_at[0] = now
+
     try:
         base = Path(config.DATA_DIR) / "dashboard"
         target = base / token
@@ -2374,6 +2428,7 @@ def regenerate() -> None:
                 log.exception("title_url_map failed; source links degraded")
                 _SOURCE_URL_CACHE = {}
                 _SOURCE_URL_SIG = None
+        _lap("url_map")
         rows = qna.recent(limit=2000)
         today = cost.today_krw()
         mtd = cost.month_to_date_krw()
@@ -2431,13 +2486,6 @@ def regenerate() -> None:
         # process's os.replace could consume the other's half-written tmp.
         pid = os.getpid()
         idx = target / "index.html"
-        tmp = target / f"index.html.{pid}.tmp"
-        tmp.write_text(_render_index(rows, stats, token=token), encoding="utf-8")
-        os.replace(tmp, idx)
-        # Detail pages: full rebuild only on first run after (re)start;
-        # afterwards just the ids whose file is missing (new Q&As).
-        full = _FIRST_RUN
-        written = 0
         try:
             from ..store import marks as _dm
             _qmemos = _dm.memos("qna")
@@ -2445,6 +2493,39 @@ def regenerate() -> None:
         except Exception:
             _qmemos, _qalarms = {}, {}
         import hashlib as _dhl
+        _lap("reads")
+        # Skip the index when none of its inputs moved (see _INDEX_SIG).
+        # Inputs: the rows (only `important` is mutable on a stored Q&A),
+        # every stats value incl. the KST minute, the memo/alarm marks
+        # _render_index reads for itself, and the source-link map. A
+        # failed source-map read (sig None) always re-renders, since the
+        # map may then differ with the same key.
+        try:
+            idx_sig = None
+            if _SOURCE_URL_SIG is not None:
+                idx_sig = _dhl.sha1(repr((
+                    token,
+                    _SOURCE_URL_SIG,
+                    [(r.get("id"), r.get("ts"), r.get("important"))
+                     for r in rows],
+                    sorted(stats.items()),
+                    sorted(_qmemos.items()),
+                    sorted((str(k), repr(sorted((v or {}).items())))
+                           for k, v in _qalarms.items()),
+                )).encode("utf-8")).hexdigest()
+        except Exception:
+            idx_sig = None
+        if idx_sig is None or idx_sig != _INDEX_SIG or not idx.exists():
+            tmp = target / f"index.html.{pid}.tmp"
+            tmp.write_text(_render_index(rows, stats, token=token),
+                           encoding="utf-8")
+            os.replace(tmp, idx)
+            _INDEX_SIG = idx_sig
+        _lap("index")
+        # Detail pages: full rebuild only on first run after (re)start;
+        # afterwards just the ids whose file is missing (new Q&As).
+        full = _FIRST_RUN
+        written = 0
         for it in rows:
             # Per-row guard: one bad row used to abort the whole tick, so
             # the wiki/notes/KG/universe renders below never ran again.
@@ -2468,6 +2549,7 @@ def regenerate() -> None:
         if written:
             log.info("dashboard: wrote %d detail page(s)%s", written,
                      " (full rebuild)" if full else "")
+        _lap("details")
         # Each sub-render below now decides for itself whether its own
         # inputs moved, so they are called unconditionally.
         #
@@ -2498,6 +2580,7 @@ def regenerate() -> None:
                 log.info("dashboard: wrote %d wiki page(s)", wiki_pages)
         except Exception:
             log.exception("dashboard wiki render failed (non-fatal)")
+        _lap("wiki")
         try:
             from .notes_render import render_notes
             note_pages = render_notes(token)
@@ -2505,24 +2588,28 @@ def regenerate() -> None:
                 log.info("dashboard: wrote %d note page(s)", note_pages)
         except Exception:
             log.exception("dashboard notes render failed (non-fatal)")
+        _lap("notes")
         try:
             from .kg_render import render_kg
             if render_kg(token):
                 log.info("dashboard: wrote KG view")
         except Exception:
             log.exception("dashboard kg render failed (non-fatal)")
+        _lap("kg")
         try:
             from .universe_render import render_universe
             if render_universe(token):
                 log.info("dashboard: wrote universe view")
         except Exception:
             log.exception("dashboard universe render failed (non-fatal)")
+        _lap("universe")
         try:
             from .links_render import render_links
             if render_links(token):
                 log.info("dashboard: wrote links view")
         except Exception:
             log.exception("dashboard links render failed (non-fatal)")
+        _lap("links")
         _FIRST_RUN = False
         try:
             import sys
@@ -2552,16 +2639,29 @@ def regenerate() -> None:
                     log.warning("links guide unavailable for commands page")
                 cmd_dir = target / "commands"
                 cmd_dir.mkdir(parents=True, exist_ok=True)
-                cmd_html = _render_commands_page(
-                    token, guide, paid, mutation, guides=guide_texts)
-                cmd_tmp = cmd_dir / f"index.html.{pid}.tmp"
                 cmd_idx = cmd_dir / "index.html"
-                cmd_tmp.write_text(cmd_html, encoding="utf-8")
-                os.replace(cmd_tmp, cmd_idx)
+                # Same skip as the index (_CMD_SIG): these inputs are
+                # module constants, so only the KST minute stamp moves.
+                cmd_sig = _dhl.sha1(repr((
+                    token, generated_at, guide, sorted(paid),
+                    sorted(mutation), sorted(guide_texts.items()),
+                )).encode("utf-8")).hexdigest()
+                if cmd_sig != _CMD_SIG or not cmd_idx.exists():
+                    cmd_html = _render_commands_page(
+                        token, guide, paid, mutation, guides=guide_texts)
+                    cmd_tmp = cmd_dir / f"index.html.{pid}.tmp"
+                    cmd_tmp.write_text(cmd_html, encoding="utf-8")
+                    os.replace(cmd_tmp, cmd_idx)
+                    _CMD_SIG = cmd_sig
             else:
                 log.warning("commands page: bot module not available yet")
         except Exception:
             log.exception("dashboard commands page render failed (non-fatal)")
+        _lap("commands")
+        try:
+            _note_stages(stages, time.monotonic() - _LOCK_SINCE)
+        except Exception:
+            log.debug("dashboard stage timing failed", exc_info=True)
     except Exception:
         log.exception("dashboard regenerate failed")
     finally:

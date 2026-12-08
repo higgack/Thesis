@@ -504,6 +504,18 @@ reach the buildx child that keeps holding the lock.
   deploy-window mute (`DEPLOY_STAMP_FILE`), so a build/boot spike never
   triggers a restart. A "heartbeat stale → auto-restarting" or "CPU ≥90%
   → auto-restarting" Telegram pair is these checks.
+- **The CPU check reads a 1-minute AVERAGE from the container's cgroup**
+  (`container_cpu_usec`, 2026-12-08), not `docker stats`' ~1s snapshot,
+  which stays only as the fallback when the cgroup is unreadable. The
+  snapshot is taken at the same second of every minute, so a periodic job
+  that happened to straddle it read "100%" five times running: the
+  dashboard refresh (:57 → :03, 6–7s) force-restarted a healthy bot at
+  20:03 KST. Don't go back to a point sample for this check.
+- `regenerate()` skips the archive index and commands page when their
+  inputs are unchanged (`_INDEX_SIG` / `_CMD_SIG`, KST minute included),
+  and logs per-stage timings every 5 min when a run took ≥2s
+  ("dashboard regenerate: … avg per stage: …") — read that before
+  guessing which render is slow.
 - **NEVER run `_run_memory_cleanup()` ungated.** `gc.collect()` holds the
   GIL for the whole traversal (~100ms per million tracked objects) and
   `malloc_trim(0)` walks the whole arena. Gate it on
