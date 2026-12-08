@@ -516,6 +516,12 @@ reach the buildx child that keeps holding the lock.
   and logs per-stage timings every 5 min when a run took ≥2s
   ("dashboard regenerate: … avg per stage: …") — read that before
   guessing which render is slow.
+- **All-time cost totals are running sums** (`cost._AT`, 2026-12-08):
+  `all_time_krw()` was a full GROUP BY over cost.db's 1.04M rows (3.75s)
+  and the dashboard ran it 3× per 15s tick (wiki 6s + reads 3–4s per tick).
+  `all_time_krw` / `total_krw` / `purpose_today_month`'s 누적 now add only
+  rows past the last rowid seen. That is exact ONLY because `calls` is
+  append-only — never add an UPDATE or DELETE on it without resetting `_AT`.
 - **NEVER run `_run_memory_cleanup()` ungated.** `gc.collect()` holds the
   GIL for the whole traversal (~100ms per million tracked objects) and
   `malloc_trim(0)` walks the whole arena. Gate it on

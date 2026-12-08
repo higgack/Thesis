@@ -384,10 +384,8 @@ def period_krw(days: int) -> dict:
 def total_krw() -> dict:
     """All-time spend across the whole calls table (누적). Also returns
     the first-call date (KST) so the dashboard can show the span."""
-    with _conn() as c:
-        row = c.execute(
-            "SELECT COALESCE(SUM(cost_krw),0), COUNT(*), MIN(ts) "
-            "FROM calls").fetchone()
+    a = _all_time_refresh()   # running sums, see _AT
+    row = (a["sum"], a["n"], a["min_ts"])
     first_day = ""
     if row[2]:
         try:
@@ -434,7 +432,8 @@ def purpose_today_month(purpose: str) -> dict:
         purpose)
     # 누적(all-time) too — every per-feature cost card shows 오늘/이번달/
     # 누적 (dashboard-wide convention, 2026-07-05).
-    a = _since_purpose("2000-01-01T00:00:00", purpose)
+    _p = _all_time_refresh()["purpose"].get(purpose) or {}
+    a = {"krw": float(_p.get("cost", 0.0)), "calls": int(_p.get("calls", 0))}
     return {
         "today_krw": t["krw"], "today_calls": t["calls"],
         "month_krw": m["krw"], "month_calls": m["calls"],
@@ -443,9 +442,73 @@ def purpose_today_month(purpose: str) -> dict:
     }
 
 
+# All-time totals kept as running sums, topped up from rows past the last
+# rowid seen. `calls` is append-only (no UPDATE/DELETE anywhere), so a
+# delta is exact. The full GROUP BY over 1.04M rows took 3.75s and the
+# dashboard ran it 3× per 15s tick (2026-12-08, live) — seconds of
+# GIL-held sqlite fetch every tick. A rowid going backwards (DB replaced
+# or restored) resets and re-reads everything.
+_AT_LOCK = threading.Lock()
+_AT: dict = {"rowid": 0, "model": {}, "purpose": {}, "sum": 0.0,
+             "n": 0, "min_ts": None}
+_AT_FROM = "2000-01-01T00:00:00"
+
+
+def _all_time_refresh() -> dict:
+    with _AT_LOCK:
+        with _conn() as c:
+            hi = c.execute("SELECT MAX(rowid) FROM calls").fetchone()[0] or 0
+            if hi < _AT["rowid"]:
+                _AT.update(rowid=0, model={}, purpose={}, sum=0.0, n=0,
+                           min_ts=None)
+            lo = _AT["rowid"]
+            if hi > lo:
+                rng = (lo, hi)
+                for model, i, o, k, n, ca in c.execute(
+                        "SELECT model, SUM(in_tokens), SUM(out_tokens), "
+                        "SUM(cost_krw), COUNT(*), SUM(cached_tokens) "
+                        "FROM calls WHERE rowid > ? AND rowid <= ? "
+                        "AND ts >= ? GROUP BY model", (*rng, _AT_FROM)):
+                    m = _AT["model"].setdefault(
+                        model, {"in": 0, "out": 0, "cost": 0.0, "calls": 0,
+                                "cached": 0})
+                    m["in"] += int(i or 0)
+                    m["out"] += int(o or 0)
+                    m["cost"] += float(k or 0.0)
+                    m["calls"] += int(n or 0)
+                    m["cached"] += int(ca or 0)
+                for purpose, k, n in c.execute(
+                        "SELECT purpose, SUM(cost_krw), COUNT(*) FROM calls "
+                        "WHERE rowid > ? AND rowid <= ? AND ts >= ? "
+                        "GROUP BY purpose", (*rng, _AT_FROM)):
+                    pp = _AT["purpose"].setdefault(
+                        purpose or "unknown", {"cost": 0.0, "calls": 0})
+                    pp["cost"] += float(k or 0.0)
+                    pp["calls"] += int(n or 0)
+                k, n, mn = c.execute(
+                    "SELECT COALESCE(SUM(cost_krw),0), COUNT(*), MIN(ts) "
+                    "FROM calls WHERE rowid > ? AND rowid <= ?",
+                    rng).fetchone()
+                _AT["sum"] += float(k or 0.0)
+                _AT["n"] += int(n or 0)
+                if mn and (_AT["min_ts"] is None or str(mn) < _AT["min_ts"]):
+                    _AT["min_ts"] = str(mn)
+                _AT["rowid"] = hi
+        # Copies: callers may mutate what they get back.
+        return {"model": {k: dict(v) for k, v in _AT["model"].items()},
+                "purpose": {k: dict(v) for k, v in _AT["purpose"].items()},
+                "sum": _AT["sum"], "n": _AT["n"], "min_ts": _AT["min_ts"]}
+
+
 def all_time_krw() -> dict:
-    """All-time cumulative cost breakdown."""
-    return _since("2000-01-01T00:00:00")
+    """All-time cumulative cost breakdown (same shape as _since())."""
+    a = _all_time_refresh()
+    by_model = a["model"]
+    return {"by_model": by_model, "by_purpose": a["purpose"],
+            "total_krw": sum(m["cost"] for m in by_model.values()),
+            "calls": sum(m["calls"] for m in by_model.values()),
+            "total_in": sum(m["in"] for m in by_model.values()),
+            "total_cached": sum(m["cached"] for m in by_model.values())}
 
 
 def daily_breakdown(days: int = 7, purpose: str | None = None) -> list[dict]:
