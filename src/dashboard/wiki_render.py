@@ -1224,14 +1224,13 @@ def _render_topic_page(topic: str, page_md: str, meta: dict,
     infobox = _build_infobox(topic, meta)
     fn_html = _build_footnotes_html(footnotes)
 
-    nav_items = []
-    for t in sorted(all_topics):
-        active = ' class="active"' if t == topic else ""
-        nav_items.append(
-            f'<li><a href="{_topic_filename(t)}"{active}>'
-            f"{html.escape(t)}</a></li>"
-        )
-    sidebar_nav = f'<ul class="wiki-nav">{"".join(nav_items)}</ul>'
+    # The topic list is NOT baked into the page: it lives in one shared
+    # _nav.js (see _write_nav_js). Baked in, every new topic made all
+    # ~2,400 pages stale, and the wiki batch adds 6-25 topics a day, so
+    # the dashboard was rebuilding the whole wiki almost continuously
+    # (2026-12-08: 200 pages every ~5 min, 60-100s each).
+    sidebar_nav = ('<ul class="wiki-nav" id="wiki-nav"></ul>'
+                   f'<script src="{_NAV_JS}"></script>')
 
     from . import widgets as _widgets
     try:
@@ -1480,6 +1479,39 @@ def _topic_filename(topic: str) -> str:
     return f"{slug}.html"
 
 
+# Shared sidebar for every topic page. Loaded synchronously right after
+# the empty <ul>, so the list exists before _SIDEBAR_SCROLL_JS runs.
+_NAV_JS = "_nav.js"
+
+
+def _write_nav_js(target: Path, all_topics: list[str], pid: int) -> None:
+    items = "".join(
+        f'<li><a href="{_topic_filename(t)}">{html.escape(t)}</a></li>'
+        for t in sorted(all_topics))
+    js = (
+        "(function(){var n=document.getElementById('wiki-nav');"
+        "if(!n)return;n.innerHTML=" + json.dumps(items, ensure_ascii=False)
+        + ";var f=location.pathname.split('/').pop();"
+        "try{f=decodeURIComponent(f);}catch(e){}"
+        "var a=n.getElementsByTagName('a');"
+        "for(var i=0;i<a.length;i++){if(a[i].getAttribute('href')===f)"
+        "{a[i].className='active';break;}}})();\n")
+    fname = target / _NAV_JS
+    tmp = target / f"{_NAV_JS}.{pid}.tmp"
+    tmp.write_text(js, encoding="utf-8")
+    os.replace(tmp, fname)
+
+
+def _mentions_any(md_file: Path, names: set[str]) -> bool:
+    """True when the page's markdown contains any of `names` (bytes
+    substring; a read error counts as a mention so the page re-renders)."""
+    try:
+        data = md_file.read_bytes()
+    except OSError:
+        return True
+    return any(n.encode("utf-8") in data for n in names if n)
+
+
 # ---------------------------------------------------------------------------
 # Public entry point (called from regenerate.py)
 # ---------------------------------------------------------------------------
@@ -1489,9 +1521,11 @@ def render_wiki(token: str) -> int:
 
     Runs every 60s via regenerate(); at 1000+ topics a full re-render per
     tick pegged a worker thread continuously and rewrote ~100MB/min, so a
-    page is re-rendered only when its .md mtime changed. Any topic-list
-    change (add/delete/rename) forces a full rebuild because every page
-    embeds the sidebar + autolink topic set. Render state persists in
+    page is re-rendered only when its .md mtime changed. A topic-list
+    change (add/delete/rename) used to force a full rebuild: every page
+    embedded the sidebar + autolink topic set; since 2026-12-08 the sidebar
+    is the shared _nav.js and only pages mentioning an added/removed topic
+    re-render. Render state persists in
     DATA_DIR/wiki_render_cache.json so restarts don't trigger a rebuild."""
     global _rebuild_next_at
     from ..store import wiki
@@ -1551,11 +1585,13 @@ def render_wiki(token: str) -> int:
     # _TPL_VERSION: bump on ANY template/CSS/JS change in this file —
     # the incremental skip means already-rendered topic pages would
     # otherwise keep old markup forever (their .md never changes).
-    _TPL_VERSION = "21"  # bumped: [[파일명|제목]] 출처 링크 표시
+    _TPL_VERSION = "22"  # bumped: sidebar moved out to the shared _nav.js
     cache_path = config.DATA_DIR / "wiki_render_cache.json"
+    # The topic list is deliberately NOT in fp (it was until 2026-12-08):
+    # a topic-set change now re-renders only the pages that mention an
+    # added/removed topic name — see `topics_changed` below.
     fp = hashlib.sha1(
-        ("|".join(all_topics) + "\x00" + token + "\x00" + _TPL_VERSION
-         ).encode("utf-8")
+        (token + "\x00" + _TPL_VERSION).encode("utf-8")
     ).hexdigest()
     cache: dict = {}
     try:
@@ -1566,9 +1602,21 @@ def render_wiki(token: str) -> int:
     except Exception:
         cache = {}
     entries: dict = cache.get("entries") if isinstance(cache.get("entries"), dict) else {}
-    full = cache.get("fp") != fp
+    prev_topics = cache.get("topics")
+    full = cache.get("fp") != fp or not isinstance(prev_topics, list)
+    changed_names: set[str] = set()
+    if not full:
+        changed_names = set(all_topics) ^ set(prev_topics)
+    topics_changed = full or bool(changed_names)
+    pid = os.getpid()
 
-    if full:
+    if topics_changed or not (target / _NAV_JS).exists():
+        try:
+            _write_nav_js(target, all_topics, pid)
+        except Exception:
+            log.exception("wiki nav write failed (sidebar stays stale)")
+
+    if topics_changed:
         # Drop orphan pages of deleted/renamed topics so stale HTML
         # doesn't linger behind a sidebar that no longer links it.
         expected = {_topic_filename(t) for t in all_topics} | {"index.html"}
@@ -1628,6 +1676,12 @@ def render_wiki(token: str) -> int:
                 or ent.get("mark_fp") != mfp
                 or not (target / _topic_filename(topic)).exists()):
             stale.append(md_file)
+        elif changed_names and _mentions_any(md_file, changed_names):
+            # Autolinks/[[X]] in this page point at a topic that just
+            # appeared or disappeared. Plain substring test: it may
+            # re-render a page the regex would not link (harmless), never
+            # skips one it would.
+            stale.append(md_file)
 
     source_url_map: dict[str, str] = {}
     source_date_map: dict[str, str] = {}
@@ -1668,7 +1722,6 @@ def render_wiki(token: str) -> int:
     # links from), so the "Sources Integrated" headline was inflated by
     # every multi-topic document.
     all_doc_ids: set[str] = set()
-    pid = os.getpid()
 
     for md_file in md_files:
         topic = md_file.stem
@@ -1824,7 +1877,8 @@ def render_wiki(token: str) -> int:
     try:
         cache_tmp = cache_path.with_name(f"{cache_path.name}.{pid}.tmp")
         cache_tmp.write_text(
-            json.dumps({"fp": fp, "entries": new_entries},
+            json.dumps({"fp": fp, "topics": all_topics,
+                        "entries": new_entries},
                        ensure_ascii=False),
             encoding="utf-8",
         )

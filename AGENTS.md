@@ -799,6 +799,14 @@ dedup. Never describe it as "moved to pending".
   After a call that deferred pages, `render_wiki` now skips calls for
   `WIKI_RENDER_REBUILD_GAP_SEC` (240). Don't remove the gap or raise the
   per-call cap without re-checking that watchdog.
+- **A new wiki topic must NOT re-render every page (2026-12-08)**: the
+  topic list used to be in the render-cache fingerprint because every page
+  inlined the 3,400-topic sidebar, so each of the 6–25 topics/day the batch
+  creates restarted a full ~2,400-page rebuild (200 pages per ~5 min,
+  60–100s each, i.e. nearly always rebuilding). The sidebar is now one shared
+  `wiki/_nav.js` (served gzipped by `server.py`), and a topic-set change
+  re-renders only pages whose .md mentions an added/removed name (autolinks).
+  Don't inline the sidebar again or put the topic list back into `fp`.
 - **Topic split gate**: `_split_multi_topic` splits single spaces only
   when ALL fragments are known topics (index/alias); explicit delimiters
   `,;/·` always split.

@@ -205,7 +205,9 @@ class Handler(SimpleHTTPRequestHandler):
         # Cost is small and bounded: these are same-LAN-ish fetches of files
         # that genuinely change every few seconds, and only documents get
         # this — there are no static assets served from here (CSS/JS are
-        # inlined, libraries come from a CDN with its own caching).
+        # inlined, libraries come from a CDN with its own caching). The one
+        # exception is the wiki's _nav.js, which changes with the topic
+        # list and must not go stale either; it is gzipped (~30KB).
         self.send_header("Cache-Control", "no-store, must-revalidate")
         self.send_header("Pragma", "no-cache")
         self.send_header("Expires", "0")
@@ -308,7 +310,7 @@ class Handler(SimpleHTTPRequestHandler):
         text-heavy (the universe view embeds a few-hundred-KB JSON payload)
         and plain SimpleHTTPRequestHandler sends them uncompressed — over
         the Korea↔us-central1 RTT that raw transfer IS the perceived page
-        slowness. gzip cuts them 5-10×. Only exact .html files or
+        slowness. gzip cuts them 5-10×. Only exact .html/.js files or
         directories WITH the trailing slash (index.html) are handled;
         everything else — including the slashless-dir 301 redirect —
         falls back to the stock handler. Any error → False (stock path)."""
@@ -318,7 +320,10 @@ class Handler(SimpleHTTPRequestHandler):
             if url_path.endswith("/"):
                 fs_path = os.path.join(self.translate_path(url_path),
                                        "index.html")
-            elif url_path.endswith(".html"):
+            elif url_path.endswith((".html", ".js")):
+                # .js = the wiki's shared sidebar (_nav.js, ~250KB of
+                # topic links, 2026-12-08), which used to sit inline in
+                # every gzipped page.
                 fs_path = self.translate_path(url_path)
             else:
                 return False
@@ -328,7 +333,10 @@ class Handler(SimpleHTTPRequestHandler):
                 raw = f.read()
             body = gzip.compress(raw, 6)
             self.send_response(200)
-            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-type",
+                             "text/javascript; charset=utf-8"
+                             if fs_path.endswith(".js")
+                             else "text/html; charset=utf-8")
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
             self.send_header("content-length", str(len(body)))
