@@ -233,6 +233,17 @@ def save_note(note: dict) -> str:
     return note_id
 
 
+def retitle_md(md: str, title: str) -> str:
+    """Swap the note body's first `# ` heading line for `title`. synth
+    writes that line from the LLM title; a body without one is returned
+    unchanged. Mirrored in dashboard/server.py (sqlite-only container,
+    doesn't import this module)."""
+    head, sep, rest = (md or "").partition("\n")
+    if not head.startswith("# "):
+        return md
+    return f"# {title}{sep}{rest}"
+
+
 def resync_note(note_id: str, *, title: str, md: str, questions: list[dict],
                 cost_krw: float = 0.0, gen_seconds: float = 0.0) -> bool:
     """Overwrite an existing note's content IN PLACE (same id) — used to
@@ -243,7 +254,8 @@ def resync_note(note_id: str, *, title: str, md: str, questions: list[dict],
     LOSE information — see the loss guard below."""
     init_db()
     with _conn() as c:
-        row = c.execute("SELECT md_path FROM notes WHERE id=?",
+        row = c.execute("SELECT md_path, title, COALESCE(title_locked,0) "
+                        "AS title_locked FROM notes WHERE id=?",
                         (note_id,)).fetchone()
         if row is None:
             return False
@@ -272,6 +284,8 @@ def resync_note(note_id: str, *, title: str, md: str, questions: list[dict],
             log.warning("note resync REFUSED (%s): new synthesis has no "
                         "questions but the note has %d", note_id, old_q)
             return False
+        if row["title_locked"]:
+            md = retitle_md(md or "", row["title"])
         _atomic_write_text(md_path, md or "")
         now = _now()
         # A title the owner set on the dashboard (title_locked) survives.

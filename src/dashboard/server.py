@@ -1019,6 +1019,8 @@ class Handler(SimpleHTTPRequestHandler):
                 n = c.execute(
                     "UPDATE notes SET title=?, title_locked=1 WHERE id=?",
                     (title, nid)).rowcount
+                row = c.execute("SELECT md_path FROM notes WHERE id=?",
+                                (nid,)).fetchone() if n else None
             if not n:
                 self.send_error(404)
                 return
@@ -1027,7 +1029,22 @@ class Handler(SimpleHTTPRequestHandler):
             log.exception("note title set failed")
             self.send_error(500, f"set failed: {e}")
             return
-        self._send_json({"ok": True, "title": title})
+        # The body's first `# ` line too (owner 2026-12-08). Best-effort:
+        # the DB title is already saved, so a file error only logs.
+        # Same logic as notes.store.retitle_md.
+        md_ok = False
+        try:
+            p = Path(row[0]) if row and row[0] else None
+            if p and p.exists():
+                head, sep, rest = p.read_text(encoding="utf-8").partition("\n")
+                if head.startswith("# "):
+                    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+                    tmp.write_text(f"# {title}{sep}{rest}", encoding="utf-8")
+                    os.replace(tmp, p)
+                    md_ok = True
+        except Exception:
+            log.exception("note %s: body heading rewrite failed", nid)
+        self._send_json({"ok": True, "title": title, "md": md_ok})
 
     def _set_mark(self, token: str):
         """Generic 중요 표시 토글 for wiki pages / KG edges via the shared
