@@ -588,6 +588,12 @@ before re-diagnosing a stall.)
   It must run before the first Chroma call, or the loaded segment keeps
   the old value until restart. The real fix is Chroma in its own process
   (not done; RAM split + deploy changes — ask the owner).
+- **INFO logs from module import time never reach `docker logs`**:
+  `bot.py` imports `store.vector` (line ~35) before `logging.basicConfig`
+  (~42), so only WARNING+ survives (Python's last-resort handler). Don't
+  verify an import-time change by grepping its INFO line — 2026-12-08 the
+  sync_threshold line was absent although the change had applied. Read the
+  state instead (here: `schema_str` in `chroma.sqlite3`, opened `mode=ro`).
 - `ocr_cache_put` is a *victim* of that lock (queueing for one row), not
   the cause — don't batch it first.
 - **Measure by hour, split at the deploy boundary** — not by day, and never
