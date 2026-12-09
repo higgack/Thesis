@@ -1997,6 +1997,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 🕸 KG http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/kg/
 📚 Wiki http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/wiki/
 📒 학습 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/notes/
+🔖 링크 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/links/
 🌌 유니버스 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/universe/
 
 <b>【2. 명령어】</b>
@@ -2063,15 +2064,12 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 [PLAIN] 텍스트만: Fundeasyearnings / 전체: aicorporateanalysisdeepdive
 [URL전용] benineb9·getfeed: naver/youtube/t.me 자동, 그외=알림
 [제목필터] insidertracking: 미국 레딧 분석만
-백필: python -m src.scripts.import_channel &lt;ch&gt; --resume
 
 <b>【7. 모델】</b> Embed gemini-embedding-001 · Lite flash-lite · 답변 flash · /deep pro · 캐시 1h
 
 <b>【8. Retry】</b> 자동1회→/failed(🔁3회후폐기) · in_flight→자동재개
 
-<b>【9. 문제해결】</b> 본문비어→차단 · 막힘→/queue_panic · /reset · CPU 과부하 5분+→자동 재시작
-
-<b>【10. 백엔드】</b> ✅ EPO·ScienceON·NTIS · ⏳ KIPRIS·NTIS 승인대기"""
+<b>【9. 문제해결】</b> 본문비어→차단 · 막힘→/queue_panic · /reset · CPU 과부하 5분+→자동 재시작"""
 
 
 # Detailed multi-section guide for the patent suite. Kept separate
