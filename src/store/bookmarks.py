@@ -305,9 +305,15 @@ def parse_post(text: str, entity_urls: list[str] | None = None,
         if t and t not in tags:
             tags.append(t)
     memo = _URL_RE.sub(" ", text)
-    memo = _TAG_RE.sub(" ", memo)
-    memo = re.sub(r"[ \t]+", " ", memo)
-    memo = "\n".join(ln.strip() for ln in memo.splitlines() if ln.strip())
+    lines = []
+    for ln in memo.splitlines():
+        rest = re.sub(r"[ \t]+", " ", _TAG_RE.sub(" ", ln)).strip()
+        # A tag line's one-character leftover ("#디케이 님" → "님", the
+        # Naver blog quote-share header) is not a memo.
+        if len(rest) <= 1 and rest != ln.strip():
+            continue
+        lines.append(rest)
+    memo = "\n".join(ln for ln in lines if ln)
     return urls, tags, memo[:2000]
 
 
