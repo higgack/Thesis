@@ -8,17 +8,16 @@ Usage: python3 capstone/tools/make_capstone.py 1            (add --no-render to 
                                                 student fills in, red strike = text removed from the PDF
 
 The layout copies the two HWP files the user received (parsed record by record, see capstone/README_ko.md):
-  order      개요표 (19-row table + 결과물 사진 box) - 신규고용 창출 - 표지 - 인준지 - 목차 - 표 목차 - 그림 목차 - 국문 초록
-             - Abstract - 제1-4장 - 참고문헌 (the two abstracts are not in the form; they come from the user's PDF, placed
-             where the PDF has them, after the lists and before 제1장, lower-roman pages listed in 목차)
+  order      개요표 (19-row table + 결과물 사진 box) - 신규고용 창출 - 표지 - 인준지 - 목차 - 표 목차 - 그림 목차 - 제1-4장
+             - 참고문헌, as the form (v6-v9 also had 국문 초록 and Abstract after the lists; a source with #! blocks still adds them)
   page       A4; left/right 15 mm; body from 27 mm (위쪽 2 + 머리말 25) to 30 mm above the bottom (아래쪽 25 + 꼬리말 5)
   header     "캡스톤 프로젝트 보고서" left, page number right, 9 pt, from 목차 on; front pages lower-roman counted from
              표지 (the form's 목차 lists 표 목차 iv, 그림 목차 vi), body arabic from 1 at 제1장 (the form's 새 번호)
   fonts      한양신명조 -> HY신명조, 한양중고딕 -> HY중고딕 (the Word equivalents of the HWP fonts), header 맑은 고딕
   body       11 pt, line pitch 200 % (22 pt), justified, first line indented one character
   headings   제 N 장 16 pt bold, new page; N.M. 12 pt bold indented 10 pt; N.M.K. 11 pt bold; (1) 11 pt bold (not listed)
-  captions   [표 N-k] above the table, 11 pt, centred; [그림 N-k] below the figure, 10 pt, centred; numbered by chapter
-  references 10 pt, line 160 %, blank line between entries, Korean (가나다) then English (alphabetical)
+  captions   [표 N-k] above the table, 11 pt, centred; [그림 N-k] below the figure, 10 pt, centred; 200 % as the form
+  references 10 pt, line 160 %, justified, one blank line between entries, Korean (가나다) then English (alphabetical)
   abstracts  title 16 pt bold centred (listed in 목차 like 표 목차), the report title 13 pt bold below it, then body
              paragraphs (11 pt, 200 %) with the PDF's bold lead labels (연구 배경 및 목적: ...), 주제어 / Keywords last
   표지        rule above the 25 pt bold Korean and English titles; 한양대학교 기술경영전문대학원 / 석사학위 캡스톤 프로젝트
@@ -73,6 +72,7 @@ CONTENT = [                           # one line each, as the form's four lines
     ('활용방안 및 기대 효과', '턴키 전략, 소부장·학계 협력 등 기술 전략 수립에 활용'),
 ]
 ROLE = '연구 설계, 특허 데이터 구축·분석, 보고서 작성'
+PHOTO_BOX_MM = float(os.environ.get('PHOTO_BOX_MM', '36.8'))   # the form's 결과물 사진 box; lowered only if page 1 would overflow
 # v8: fields the student filled in (2026-12-13)
 GUBUN = '간접'                                        # 직접 / 간접
 PERIOD = '2025. 9. ~ 2026. 12.'                       # 프로젝트 총수행기간
@@ -283,10 +283,10 @@ class Builder:
         lt = doc.styles.add_style('목록 제목', WD_STYLE_TYPE.PARAGRAPH)
         lt.base_style = doc.styles['Normal']
         set_fonts(lt.element.get_or_add_rPr()); lt.font.size = Pt(16); lt.font.bold = True
-        lt.element.get_or_add_pPr().append(el('w:outlineLvl', **{'w:val': 0}))
+        # no outline level: the 목차 field picks it up with \t "목록 제목,5" (style toc 5, 13 pt regular as in the form)
         # TOC styles
         for name, size, bold, left in (('toc 1', 13, True, 0), ('toc 2', 11, False, 1), ('toc 3', 11, False, 2),
-                                       ('toc 4', 11, False, 0)):
+                                       ('toc 4', 11, False, 0), ('toc 5', 13, False, 0)):
             try:
                 s = doc.styles[name]
             except KeyError:
@@ -294,8 +294,8 @@ class Builder:
             s.base_style = doc.styles['Normal']
             set_fonts(s.element.get_or_add_rPr()); s.font.size = Pt(size); s.font.bold = bold
             pf = s.paragraph_format
-            pf.space_before = Pt(6 if name == 'toc 1' else 0); pf.space_after = Pt(0)
-            pf.line_spacing = Pt(26 if name == 'toc 1' else 22)
+            pf.space_before = Pt(6 if name in ('toc 1', 'toc 5') else 0); pf.space_after = Pt(0)
+            pf.line_spacing = Pt(26 if name in ('toc 1', 'toc 5') else 22)
             pPr = s.element.get_or_add_pPr()
             pPr.find(qn('w:spacing')).set(qn('w:lineRule'), 'exact')
             tabs = el('w:tabs'); tabs.append(el('w:tab', **{'w:val': 'right', 'w:leader': 'dot', 'w:pos': TEXT_W_TW}))
@@ -409,7 +409,7 @@ class Builder:
         title = [(t, k) for t, k in TITLE_KO]
         H(M(0, 0, 0, 1), '프로젝트명'); V(M(0, 2, 0, 6), title)
         H(M(1, 0, 6, 0), '컨소시엄', '기업')
-        H(M(1, 1, 1, 6), '■ 학생 소속기업   /   □ 컨소시엄(패밀리 기업)      (중복체크 가능)')
+        H(M(1, 1, 1, 6), '■ 학생 소속기업   /   □ 컨소시업(패밀리 기업)      (중복체크 가능)')
         for r, lab in ((2, '기업명'), (3, '주소'), (4, '대표자'), (5, '홈페이지'), (6, '주요 생산품')):
             H(C(r, 1), lab)
         H(M(2, 3, 2, 4), '설립일'); H(M(4, 3, 4, 4), '연락처'); H(M(5, 3, 5, 4), 'FAX'); H(M(6, 3, 6, 4), '매출현황', '(3년치)')
@@ -445,10 +445,10 @@ class Builder:
         H(M(18, 0, 18, 1), '산학프로젝트 결과물'); V(M(18, 2, 18, 6), [('보고서 1부', None)])
         # 결과물 사진 box (left empty; the student may add photos)
         sp = self.para(line=1, after=0); self.run(sp, '', size=1)
-        self.pfmt(sp, line=11, after=0)
+        self.pfmt(sp, line=1, after=0)      # the form puts the box right under the table
         box = doc.add_table(rows=1, cols=1)
         self.borders(box, 6, 0); self.fixed(box, [170])
-        box.rows[0].height = Mm(25); box.rows[0].height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
+        box.rows[0].height = Mm(PHOTO_BOX_MM); box.rows[0].height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
         p = box.cell(0, 0).paragraphs[0]; self.pfmt(p, align=WD_ALIGN_PARAGRAPH.LEFT, line=16)
         if self.marked:
             self.run(p, '프로젝트 결과물 사진 등(해당 시)', size=10, font=GOTHIC, mark='fill')
@@ -611,7 +611,7 @@ class Builder:
                 _, fn, w, label, cap = b
                 w = min(w, 172)
                 if kind == 'tab':
-                    p = self.para(align=WD_ALIGN_PARAGRAPH.CENTER, line=17.6, before=10, after=4, keep=True)
+                    p = self.para(align=WD_ALIGN_PARAGRAPH.CENTER, line=22, before=10, after=4, keep=True)
                     self.run(p, label + ' ', size=11); self.runs(p, cap, size=11)
                     self.tc(p, self.list_text(label, cap), 't'); self.caps.append(('t', self.list_text(label, cap), p))
                     q = self.para(align=WD_ALIGN_PARAGRAPH.CENTER, after=10)
@@ -619,7 +619,7 @@ class Builder:
                 else:
                     q = self.para(align=WD_ALIGN_PARAGRAPH.CENTER, before=8, after=4, keep=True)
                     q.add_run().add_picture(str(FIG / fn), width=Mm(w))
-                    p = self.para(align=WD_ALIGN_PARAGRAPH.CENTER, line=16, after=12)
+                    p = self.para(align=WD_ALIGN_PARAGRAPH.CENTER, line=20, after=12)
                     self.run(p, label + ' ', size=10); self.runs(p, cap, size=10)
                     self.tc(p, self.list_text(label, cap), 'f'); self.caps.append(('f', self.list_text(label, cap), p))
                 # pictures taller than the page are scaled down
@@ -633,7 +633,7 @@ class Builder:
             elif kind == 'bullet':
                 self.para(b[1], align=WD_ALIGN_PARAGRAPH.JUSTIFY, line=LINE_PT, left=10, hanging=10)
             elif in_refs:
-                self.para(b[1], align=WD_ALIGN_PARAGRAPH.LEFT, line=16, after=10, size=10)   # URLs would stretch justified lines
+                self.para(b[1], align=WD_ALIGN_PARAGRAPH.JUSTIFY, line=16, after=16, size=10)   # form: justified, blank line between
             else:
                 self.para(b[1], align=WD_ALIGN_PARAGRAPH.JUSTIFY, line=LINE_PT, first_chars=1)
 
@@ -653,9 +653,9 @@ class Builder:
         self.body([b for b in blocks if b[0] not in ('front', 'fp')])
         # 목차 / 표 목차 / 그림 목차 before the marker
         n_before = len(doc.element.body) - 1        # new paragraphs go in before the body-level sectPr
-        toc = [('toc 1', t, pages.get('h:' + t, '?')) for t in ['표 목차', '그림 목차'] + self.fronts]
+        toc = [('toc 5', t, pages.get('h:' + t, '?')) for t in ['표 목차', '그림 목차'] + self.fronts]
         toc += [('toc %d' % lv, t, pages.get('h:' + t, '?')) for lv, t, p in self.heads]
-        self.toc_block('목  차', 'TOC \\o "1-3" \\h \\z \\u', toc)
+        self.toc_block('목  차', 'TOC \\o "1-3" \\h \\z \\u \\t "목록 제목,5"', toc)
         self.toc_block('표 목차', 'TOC \\h \\z \\f t', [('toc 4', t, pages.get('c:' + t, '?')) for k, t, p in self.caps
                                                     if k == 't'], page_break=True, list_title=True)
         self.toc_block('그림 목차', 'TOC \\h \\z \\f f', [('toc 4', t, pages.get('c:' + t, '?')) for k, t, p in self.caps
