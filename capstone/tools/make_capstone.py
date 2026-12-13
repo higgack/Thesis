@@ -73,7 +73,7 @@ CONTENT = [                           # one line each, as the form's four lines
 ]
 ROLE = '연구 설계, 특허 데이터 구축·분석, 보고서 작성'
 PHOTO_BOX_MM = float(os.environ.get('PHOTO_BOX_MM', '27'))   # form: 36.8 mm; 27 mm is what page 1 holds under the filled table
-APPROVAL = VER.isdigit() and int(VER) < 11   # from v11 no 인준지 (not required, student 2026-12-13; the report form has none)
+APPROVAL = VER != '11'   # v11 (no 인준지) was a misunderstanding: the 인준지 stays, the professor-stamped copy is used (2026-12-13)
 # v8: fields the student filled in (2026-12-13)
 GUBUN = '간접'                                        # 직접 / 간접
 PERIOD = '2025. 9. ~ 2026. 12.'                       # 프로젝트 총수행기간
