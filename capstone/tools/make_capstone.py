@@ -78,6 +78,13 @@ PHOTO_BOX_MM = float(os.environ.get('PHOTO_BOX_MM', '11'))   # form: 36.8 mm; in
 # so the 목차 is right even if Word does not update the field (checked against the Word export of v10, 2026-12-13)
 WORD_TOC_PAGES = {'표 목차': 'iv', '그림 목차': 'v', '3.2. 기술 성장성 및 경쟁력 분석': '16', '3.2.1. 연도별 출원 추이 분석': '16'}
 USE_WORD_PAGES = VER.isdigit() and int(VER) >= 13
+# v14: Word ignored the custom 'toc N' styles when it rebuilt the 목차 (styleId toc1, customStyle=1) and used its own
+# TOC 1-4 (11 pt, 14 pt lines, lists indented 66 pt). From v14 they are Word's built-in TOC1-TOC4 styles, so the form's
+# look survives an update. Word also copies a heading's *direct* character formatting into its 목차 line, so:
+#   chapters: Heading 1 style not bold, chapter text bold by direct formatting -> bold in 목차 (form: 13 pt bold)
+#   표 목차 / 그림 목차: bold and letter spacing live in the 목록 제목 style -> plain 13 pt in 목차 (form)
+V14 = VER.isdigit() and int(VER) >= 14
+if V14: WORD_TOC_PAGES = {'3.2. 기술 성장성 및 경쟁력 분석': '16', '3.2.1. 연도별 출원 추이 분석': '16'}   # lists: LibreOffice pass = Word (목차 two pages)
 APPROVAL = VER != '11'   # v11 (no 인준지) was a misunderstanding: the 인준지 stays, the professor-stamped copy is used (2026-12-13)
 # v8: fields the student filled in (2026-12-13)
 GUBUN = '간접'                                        # 직접 / 간접
@@ -279,7 +286,7 @@ class Builder:
             rPr = h.element.get_or_add_rPr()
             for tag in ('w:color', 'w:i', 'w:iCs', 'w:sz', 'w:szCs', 'w:rFonts'):
                 for e in rPr.findall(qn(tag)): rPr.remove(e)
-            set_fonts(rPr); h.font.size = Pt(size); h.font.bold = True; h.font.italic = False
+            set_fonts(rPr); h.font.size = Pt(size); h.font.bold = not (V14 and name == 'Heading 1'); h.font.italic = False
             h.font.color.rgb = RGBColor(0, 0, 0)
             pPr = h.element.get_or_add_pPr()
             for e in pPr.findall(qn('w:outlineLvl')): pPr.remove(e)
@@ -291,8 +298,9 @@ class Builder:
         set_fonts(lt.element.get_or_add_rPr()); lt.font.size = Pt(16); lt.font.bold = True
         # outline level 1 so Word's 목차 field lists it (v10's \t "목록 제목,5" was dropped when Word updated the field)
         lt.element.get_or_add_pPr().append(el('w:outlineLvl', **{'w:val': 0}))
+        if V14: lt.element.get_or_add_rPr().append(el('w:spacing', **{'w:val': 120}))   # 6 pt, as the form's '표 목 차'
         # TOC styles
-        for name, size, bold, left in (('toc 1', 13, True, 0), ('toc 2', 11, False, 1), ('toc 3', 11, False, 2),
+        for name, size, bold, left in (('toc 1', 13, not V14, 0), ('toc 2', 11, False, 1), ('toc 3', 11, False, 2),
                                        ('toc 4', 11, False, 0), ('toc 5', 13, False, 0)):
             try:
                 s = doc.styles[name]
@@ -308,6 +316,9 @@ class Builder:
             tabs = el('w:tabs'); tabs.append(el('w:tab', **{'w:val': 'right', 'w:leader': 'dot', 'w:pos': TEXT_W_TW}))
             pPr.insert(0, tabs)
             pPr.append(el('w:ind', **{'w:left': int(left * BODY_PT * 20), 'w:right': 0}))
+            if V14:   # Word's own TOC n style: styleId TOCn, not a custom style
+                s.element.set(qn('w:styleId'), 'TOC' + name.split()[1])
+                if s.element.get(qn('w:customStyle')) is not None: del s.element.attrib[qn('w:customStyle')]
 
     # ---------------------------------------------------------------- page set-up
     def page(self, sec):
@@ -537,7 +548,7 @@ class Builder:
             self.pfmt(p, align=WD_ALIGN_PARAGRAPH.CENTER, line=25.6, after=18, page_break=page_break, keep=True)
             # "표 목차" listed as is, shown evenly spaced like the form's "표 목 차"
             for t, k in [(title, None)]:
-                self.run(p, t, size=16, bold=True, spacing=6)
+                self.run(p, t, size=16, bold=True, spacing=None if V14 else 6)
         else:
             p = self.para(align=WD_ALIGN_PARAGRAPH.CENTER, line=25.6, after=18, page_break=page_break)
             self.run(p, title, size=16, bold=True)
@@ -551,7 +562,10 @@ class Builder:
                 it = el('w:instrText'); it.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve'); it.text = f' {instr} '
                 rr = el('w:r'); rr.append(it); q._p.append(rr)
                 rr = el('w:r'); rr.append(el('w:fldChar', **{'w:fldCharType': 'separate'})); q._p.append(rr)
-            q.add_run(text + '\t' + page)
+            if V14 and sname == 'toc 1' and text not in ('표 목차', '그림 목차'):
+                q.add_run(text).bold = True; q.add_run('\t' + page)   # as Word writes it: chapter text bold (copied), number plain
+            else:
+                q.add_run(text + '\t' + page)
             if i == len(entries) - 1:
                 rr = el('w:r'); rr.append(el('w:fldChar', **{'w:fldCharType': 'end'})); q._p.append(rr)
 
