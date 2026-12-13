@@ -39,3 +39,5 @@ journal/data/
 
 # Capstone report LibreOffice previews (substitute fonts; rebuilt by make_capstone.py)
 capstone/preview/
+# Capstone files with the student's and advisor's e-mail addresses (kept out of git)
+capstone/private/

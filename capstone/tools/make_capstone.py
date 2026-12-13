@@ -43,8 +43,12 @@ RENDER = '--no-render' not in sys.argv
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SRC = ROOT / 'sources' / f'capstone_v{VER}.md'
 FIG = ROOT / 'figures'
-OUT = ROOT / f'capstone_report_v{VER}.docx'
-OUT_MARKED = ROOT / f'capstone_report_v{VER}_marked.docx'
+# Contact details the student gave (e-mail addresses) live in capstone/private/fields.json, which git ignores;
+# when that file is present the outputs go to capstone/private/ as well, so they are never committed.
+PRIVATE = ROOT / 'private' / 'fields.json'
+OUTDIR = ROOT / 'private' if PRIVATE.exists() else ROOT
+OUT = OUTDIR / f'capstone_report_v{VER}.docx'
+OUT_MARKED = OUTDIR / f'capstone_report_v{VER}_marked.docx'
 
 SERIF, GOTHIC, HEADF = 'HY신명조', 'HY중고딕', '맑은 고딕'
 TEXT_W = 180.0                       # mm, 210 - 2 x 15
@@ -81,6 +85,12 @@ COMPANY = dict(                                       # public sources, 2026-12-
     ceo='박광선', phone='031-724-7000', homepage='www.appliedmaterials.com', fax=None,
     products='반도체·디스플레이 제조 장비 및 서비스',
     sales=['2023년 1조 2,426억원', '2024년 1조 3,292억원', '2025년 1조 5,564억원'], contact=None, email=None)
+ADVISOR_CONTACT = None
+if PRIVATE.exists():
+    import json
+    _pv = json.loads(PRIVATE.read_text(encoding='utf-8'))
+    COMPANY['contact'], COMPANY['email'] = _pv.get('contact'), _pv.get('email')
+    ADVISOR_CONTACT = _pv.get('advisor_contact')
 
 
 def fail(msg):
@@ -411,7 +421,7 @@ class Builder:
         else: V(M(6, 5, 6, 6), blank())
         H(M(7, 0, 15, 0), '산학', '프로젝트', '개요')
         H(C(7, 1), '책임교수'); V(C(7, 2), [(ADVISOR, 'fill'), (' / 기술경영전문대학원 교수', None)])
-        H(M(7, 3, 7, 4), '연락처'); V(M(7, 5, 7, 6), blank())
+        H(M(7, 3, 7, 4), '연락처'); V(M(7, 5, 7, 6), [(ADVISOR_CONTACT, 'add')] if ADVISOR_CONTACT else blank())
         H(C(8, 1), '실무담당자'); V(C(8, 2), co('contact')); H(M(8, 3, 8, 4), 'e-mail'); V(M(8, 5, 8, 6), co('email'))
         H(C(9, 1), '참여학생명'); V(M(9, 2, 9, 6), [(NAME + ' / ', None), (STUDENT_ID, 'fill'), (' / 석사과정', None)])
         H(C(10, 1), '참여학생의 역할'); V(M(10, 2, 10, 6), [(ROLE, 'fill')])
