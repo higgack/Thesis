@@ -1750,6 +1750,138 @@ async def transcribe_video_async(video_bytes: bytes,
     return await asyncio.to_thread(_transcribe_video, video_bytes, mime_type)
 
 
+class VideoRefused(ValueError):
+    """A big video we will not process; str(e) is the user-facing reason."""
+
+
+def big_video_enabled() -> bool:
+    """>20MB videos need both the GCS hand-off bucket and the local Bot
+    API (the public one refuses downloads over 20MB)."""
+    from .. import config
+    return bool(config.VIDEO_BUCKET and config.TELEGRAM_BASE_URL)
+
+
+def _video_duration_sec(path: str) -> float | None:
+    """ffprobe duration in seconds; None when unreadable."""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", path],
+            capture_output=True, text=True, timeout=60,
+        ).stdout.strip()
+        return float(out) if out else None
+    except Exception:
+        log.warning("ffprobe failed for %s", path, exc_info=True)
+        return None
+
+
+def _gcs_delete(bucket: str, name: str, token: str) -> None:
+    from urllib.parse import quote
+    try:
+        r = httpx.delete(
+            f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/"
+            f"{quote(name, safe='')}",
+            headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        if r.status_code not in (200, 204, 404):
+            log.warning("video bucket delete %s: HTTP %s", name, r.status_code)
+    except Exception:
+        # The bucket's 1-day lifecycle rule removes it anyway.
+        log.warning("video bucket delete failed: %s", name, exc_info=True)
+
+
+def _transcribe_video_file(path: str, mime_type: str = "video/mp4") -> str:
+    """Video over the 20MB inline cap (2026-12-13). The file is read from
+    disk (never whole into RAM), uploaded to config.VIDEO_BUCKET, given to
+    Vertex as gs://… in segments of VIDEO_SEGMENT_MIN minutes — one call
+    per segment, so a long video's write-up isn't cut off by the
+    8192-token output cap — and deleted from the bucket afterwards.
+
+    Raises VideoRefused (over VIDEO_MAX_MIN, or upload failed) with a
+    user-facing message; returns "" when every segment failed."""
+    import time as _time
+    import uuid
+    from concurrent.futures import ThreadPoolExecutor
+    from google.genai import types
+    from .. import config
+    from ..store import backup as _backup
+    from ..store import cost as _cost
+
+    dur = _video_duration_sec(path)
+    if dur and dur > config.VIDEO_MAX_MIN * 60:
+        raise VideoRefused(
+            f"영상 {int(dur // 60)}분 — 길이 한도 {config.VIDEO_MAX_MIN}분 초과 "
+            f"(나눠서 다시, 긴 영상은 유튜브 업로드 후 링크로)")
+    token = _backup._access_token()
+    if not token:
+        raise VideoRefused("영상 업로드 실패 — GCS 인증 토큰을 못 받았어")
+    ext = Path(path).suffix or ".mp4"
+    name = f"tmp/video/{int(_time.time())}-{uuid.uuid4().hex[:8]}{ext}"
+    bucket = config.VIDEO_BUCKET
+    ok, err = _backup._upload(path, bucket, name, token, content_type=mime_type)
+    if not ok:
+        log.warning("video bucket upload failed: %s", err)
+        raise VideoRefused(f"영상 업로드 실패 — {err[:80]}")
+    try:
+        seg = max(60, config.VIDEO_SEGMENT_MIN * 60)
+        # Unknown duration → one call over the whole file.
+        if dur:
+            import math
+            end = math.ceil(dur)
+            spans = [(i * seg, min((i + 1) * seg, end))
+                     for i in range(math.ceil(end / seg))]
+        else:
+            spans = [None]
+        client = config.make_genai_client()
+        uri = f"gs://{bucket}/{name}"
+
+        def _one(span):
+            prompt = (
+                "이 영상의 내용을 정리하세요. 화면에 나오는 텍스트/차트/표는 "
+                "그대로 옮기고, 음성으로 설명되는 내용은 받아쓰기하듯 "
+                "정리하세요. 설명/코멘트 없이 정리된 본문만 출력하세요.")
+            part = types.Part(
+                file_data=types.FileData(file_uri=uri, mime_type=mime_type),
+                video_metadata=(types.VideoMetadata(
+                    start_offset=f"{span[0]}s", end_offset=f"{span[1]}s")
+                    if span else None))
+            try:
+                resp = client.models.generate_content(
+                    model=config.ANSWER_MODEL,
+                    contents=[part, types.Part.from_text(text=prompt)],
+                    config=types.GenerateContentConfig(
+                        temperature=0.0, max_output_tokens=8192),
+                )
+                with _cost.stage("video"):
+                    _cost.record_resp(config.ANSWER_MODEL, resp,
+                                      purpose="ingest")
+                return (resp.text or "").strip()
+            except Exception:
+                log.warning("video segment %s failed", span, exc_info=True)
+                return ""
+
+        # Segments in parallel (≤4): a 60-min video must fit inside the
+        # 25-min per-message ingest timeout.
+        with ThreadPoolExecutor(max_workers=min(4, len(spans))) as ex:
+            texts = list(ex.map(_one, spans))
+        if not any(texts):
+            return ""
+        if len(spans) == 1:
+            return texts[0]
+        out = []
+        for span, t in zip(spans, texts):
+            head = f"## {span[0] // 60}~{span[1] // 60}분"
+            out.append(f"{head}\n\n{t or '(이 구간 처리 실패)'}")
+        return "\n\n".join(out)
+    finally:
+        _gcs_delete(bucket, name, _backup._access_token() or token)
+
+
+async def transcribe_video_file_async(path: str,
+                                      mime_type: str = "video/mp4") -> str:
+    return await asyncio.to_thread(_transcribe_video_file, path, mime_type)
+
+
 async def _load_pdf_from_bytes(data: bytes, source_url: str) -> tuple[str, str, str | None]:
     """When a URL fetch returns PDF bytes (brokerage shortlinks like
     bbn.kiwoom.com → PDF redirect), save to a temp file and reuse the

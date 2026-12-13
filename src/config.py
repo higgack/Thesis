@@ -79,6 +79,18 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # Unset → backup job no-ops (see docs/backup.md for one-time bucket setup).
 BACKUP_BUCKET = os.getenv("BACKUP_BUCKET", "").strip()
 
+# Videos over Gemini's ~20MB inline-request cap (2026-12-13). Set → a
+# bigger Telegram video is uploaded here, read by Vertex as gs://…, and
+# deleted right after. Bucket must sit in us-central1 (same region as
+# the VM and Vertex) with a 1-day delete lifecycle as a safety net — see
+# docs/video_bucket.md. Needs the local Bot API (TELEGRAM_BASE_URL): the
+# public Bot API refuses downloads over 20MB. Unset → 20MB cap, as before.
+VIDEO_BUCKET = os.getenv("VIDEO_BUCKET", "").strip()
+# Length cap for those videos (minutes) and the per-call segment length.
+# Cost scales with length, not bytes (~₩9 per minute of input on flash).
+VIDEO_MAX_MIN = int(os.getenv("VIDEO_MAX_MIN", "60"))
+VIDEO_SEGMENT_MIN = int(os.getenv("VIDEO_SEGMENT_MIN", "15"))
+
 # YouTube cookies (burner account) to dodge the GCP-IP "not a bot" wall.
 # Drop a Netscape-format cookies.txt at data/yt_cookies.txt (or point
 # YT_COOKIES_FILE elsewhere); yt-dlp uses it when present. Absent → normal

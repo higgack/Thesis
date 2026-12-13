@@ -214,7 +214,8 @@ def _build_archive(out_path: str, workdir: str) -> int:
     return os.path.getsize(out_path)
 
 
-def _upload(path: str, bucket: str, object_name: str, token: str) -> tuple[bool, str]:
+def _upload(path: str, bucket: str, object_name: str, token: str,
+            content_type: str = "application/gzip") -> tuple[bool, str]:
     """Simple media upload to GCS via the JSON API + bearer token. Streams
     the file (httpx reads an open file 64KB at a time and sets
     Content-Length from fstat) — the archive was 254MB on 2026-10-28
@@ -226,7 +227,7 @@ def _upload(path: str, bucket: str, object_name: str, token: str) -> tuple[bool,
         with open(path, "rb") as f:
             r = httpx.post(url, content=f, timeout=180, headers={
                 "Authorization": f"Bearer {token}",
-                "Content-Type": "application/gzip",
+                "Content-Type": content_type,
             })
         if r.status_code in (200, 201):
             return True, ""

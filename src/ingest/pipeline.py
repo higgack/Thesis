@@ -476,6 +476,42 @@ async def ingest_video(video_bytes: bytes, source_label: str, caption: str = "",
     return await _ingest("video", source_label, title, body, None, on_stage=on_stage)
 
 
+VIDEO_BIG_MAX_BYTES = 2000 * 1024 * 1024  # local Bot API download cap
+
+
+def video_size_limit() -> int:
+    """Bytes a Telegram video may have: 2000MB when the GCS hand-off is
+    configured (loaders.big_video_enabled), else the 20MB inline cap."""
+    from .loaders import big_video_enabled
+    return VIDEO_BIG_MAX_BYTES if big_video_enabled() else VIDEO_MAX_BYTES
+
+
+async def ingest_video_file(path: str, source_label: str, caption: str = "",
+                            mime_type: str = "video/mp4",
+                            on_stage: StageCb = None) -> dict:
+    """ingest_video for a video over the inline cap, read from disk and
+    sent to Vertex via the VIDEO_BUCKET (loaders._transcribe_video_file).
+    Same dedup / caption / title handling as ingest_video."""
+    from .loaders import VideoRefused, transcribe_video_file_async
+    if existing := await asyncio.to_thread(meta.find_by_source, source_label):
+        return {"status": "duplicate", "doc_id": existing["id"], "title": existing["title"]}
+    _emit(on_stage, "영상 업로드·분석")
+    try:
+        transcript = await transcribe_video_file_async(path, mime_type=mime_type)
+    except VideoRefused as e:
+        return {"status": "empty", "title": str(e)}
+    if not transcript:
+        return {"status": "empty", "title": "video"}
+    caption = (caption or "").strip()
+    body = (caption + "\n\n" + transcript).strip() if caption else transcript
+    # Skip the "## 0~15분" segment headers when picking a title.
+    first_line = next((ln.strip() for ln in body.splitlines()
+                       if ln.strip() and not ln.lstrip().startswith("#")), "")
+    title = (caption.splitlines()[0][:80] if caption
+             else first_line[:80] if first_line else "영상")
+    return await _ingest("video", source_label, title, body, None, on_stage=on_stage)
+
+
 async def ingest_image(img_bytes: bytes, source_label: str, caption: str = "",
                        mime_type: str = "image/jpeg",
                        on_stage: StageCb = None) -> dict:

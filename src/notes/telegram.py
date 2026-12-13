@@ -213,8 +213,9 @@ _NOTES_GUIDE_TEXT = """📒 <b>학습 노트 사용법</b>
 • URL · 유튜브 · PDF · PPTX · DOCX · XLSX · HWP/HWPX(한글) · 텍스트
 • 🎙 <b>음성/오디오</b> (mp3·m4a·wav 등, 파일 첨부도 OK) — Gemini STT
   전사 → 노트. 캡션을 달면 전사문 앞에 붙음.
-• 🎬 <b>영상</b> (최대 20MB) — Gemini가 화면(텍스트/차트)+음성을 통째로
-  읽어서 노트. 20MB 넘으면 짧게 잘라서 다시.
+• 🎬 <b>영상</b> (20MB, 영상 버킷 설정 시 2GB·60분까지) — Gemini가
+  화면(텍스트/차트)+음성을 통째로 읽어서 노트. 긴 영상은 15분 구간별로
+  정리(입력 1분 ≈ ₩9). 한도를 넘으면 짧게 잘라서 다시.
 • 🖼 <b>사진</b> — 캡션 ≥80자면 캡션으로(무료), 짧으면 Vision OCR.
   캡션에 [OCR] 넣으면 강제 OCR.
 • 문서·URL·텍스트는 올리면 먼저 <b>[📝 일반 / 📚 책 모드]</b> 버튼으로
@@ -514,21 +515,34 @@ async def _process_study_post_inner(msg, ctx: ContextTypes.DEFAULT_TYPE,
                 if nid:
                     note_ids.append(nid)
         # 0-a) 영상 → 두뇌 경로와 같은 Gemini 네이티브 비디오 이해(화면+
-        #      음성 한 번에) → 텍스트로 노트. 오디오와 같은 20MB inline
-        #      한도(다운로드 전에 file_size로 먼저 거른다).
+        #      음성 한 번에) → 텍스트로 노트. 20MB 이하는 inline, 그보다
+        #      크면(VIDEO_BUCKET 설정 시, 2026-12-13) 로컬 Bot API 파일 →
+        #      GCS → Vertex. 다운로드 전에 file_size로 먼저 거른다.
+        #      한도 초과·길이 초과는 ValueError(VideoRefused)로 사용자에게.
         elif video:
-            from ..ingest.loaders import transcribe_video_async
-            from ..ingest.pipeline import VIDEO_MAX_BYTES
+            from ..ingest.loaders import (transcribe_video_async,
+                                          transcribe_video_file_async)
+            from ..ingest.pipeline import VIDEO_MAX_BYTES, video_size_limit
+            limit = video_size_limit()
             size = int(getattr(video, "file_size", 0) or 0)
-            if size > VIDEO_MAX_BYTES:
+            if size > limit:
                 raise ValueError(
-                    f"영상 {size // (1024 * 1024)}MB — 처리 한도 20MB 초과. "
+                    f"영상 {size // (1024 * 1024)}MB — 처리 한도 "
+                    f"{limit // (1024 * 1024)}MB 초과. "
                     "짧게 잘라서 다시 올리거나, 긴 영상은 유튜브 업로드 후 "
                     "링크로 보내줘.")
             mime = getattr(video, "mime_type", None) or "video/mp4"
-            tf = await ctx.bot.get_file(video.file_id)
-            data = bytes(await tf.download_as_bytearray())
-            transcript = await transcribe_video_async(data, mime_type=mime)
+            if size > VIDEO_MAX_BYTES:
+                # read_timeout: the local Bot API fetches the file inside
+                # getFile; the 180s default is short for a big video.
+                tf = await ctx.bot.get_file(video.file_id, read_timeout=900)
+                path = await tf.download_to_drive()
+                transcript = await transcribe_video_file_async(
+                    str(path), mime_type=mime)
+            else:
+                tf = await ctx.bot.get_file(video.file_id)
+                data = bytes(await tf.download_as_bytearray())
+                transcript = await transcribe_video_async(data, mime_type=mime)
             if transcript:
                 cap = (msg.caption or "").strip()
                 body = (cap + "\n\n" + transcript).strip() if cap \

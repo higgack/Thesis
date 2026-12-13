@@ -2056,7 +2056,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)+가이던스+차트(누락 자동 보강·이상치 경고)
 
 <b>【5. 자료 인입】</b> URL·PDF·PPTX·DOCX·XLSX·HWP/HWPX·이미지·음성·영상·YouTube·텍스트 전송
-• PDF 텍스트 자동. sparse PDF는 <b>자동 OCR 0p</b> + 학습 직후 3-버튼 [📄 OCR / 📝 텍스트만 / 🚫]. image-only 3p · [OCR] 강제 · 음성=Gemini STT · 영상=Gemini 네이티브 이해(20MB 한도) · YouTube=자막→음성→Gemini URL(유료) · <b>.txt/.md/.csv 학습 제외</b>
+• PDF 텍스트 자동. sparse PDF는 <b>자동 OCR 0p</b> + 학습 직후 3-버튼 [📄 OCR / 📝 텍스트만 / 🚫]. image-only 3p · [OCR] 강제 · 음성=Gemini STT · 영상=Gemini 네이티브 이해(20MB, 버킷 설정 시 2GB·60분·15분 구간별) · YouTube=자막→음성→Gemini URL(유료) · <b>.txt/.md/.csv 학습 제외</b>
 차단: LinkedIn/FB/IG · Reuters/Bloomberg/WSJ/FT/NYT/WaPo · claude.ai(→PDF로)
 
 <b>【6. 자동 포워딩】</b> .env LISTEN_CHANNELS·LISTEN_PLAIN_CHANNELS
@@ -11508,6 +11508,7 @@ def _retry_payload_from_msg(msg, chat_id: int) -> dict | None:
         v = msg.video
         return {"kind": "video", "file_id": v.file_id,
                 "file_unique_id": v.file_unique_id,
+                "file_size": v.file_size or 0,
                 "mime_type": v.mime_type or "video/mp4",
                 "caption": msg.caption or "", "chat_id": chat_id}
     urls, plain = _collect_message_urls(msg)
@@ -11866,34 +11867,64 @@ async def _ingest_audio_attachment(msg, ctx: ContextTypes.DEFAULT_TYPE,
 
 def _video_too_big(size: int | None) -> dict | None:
     """Pre-download size gate for msg.video — same rationale as
-    _audio_too_big (20MB Gemini inline cap; don't pull a big video into
-    RAM just to refuse it after)."""
-    from .ingest.pipeline import VIDEO_MAX_BYTES
-    if size and size > VIDEO_MAX_BYTES:
+    _audio_too_big (don't pull a big video into RAM just to refuse it
+    after). The cap is 20MB (Gemini inline) unless VIDEO_BUCKET is set,
+    then 2000MB (local Bot API) — pipeline.video_size_limit."""
+    from .ingest.pipeline import video_size_limit
+    limit = video_size_limit()
+    if size and size > limit:
         mb = size // (1024 * 1024)
         return {"status": "empty",
-                "title": f"영상 {mb}MB — 처리 한도 20MB 초과 "
+                "title": f"영상 {mb}MB — 처리 한도 {limit // (1024 * 1024)}MB 초과 "
                          f"(짧게 잘라서 다시, 긴 영상은 유튜브 업로드 후 링크로)"}
     return None
+
+
+async def _ingest_tg_video(ctx: ContextTypes.DEFAULT_TYPE, file_id: str,
+                           file_unique_id: str, size: int | None,
+                           caption: str = "", mime_type: str = "video/mp4",
+                           on_stage=None) -> dict:
+    """Shared by the live path and the retry queue. ≤20MB → in memory,
+    inline to Gemini (unchanged). Bigger (only when VIDEO_BUCKET is set)
+    → the local Bot API's own file on the shared volume (download_to_drive
+    returns that path in local mode — no copy, no RAM) → GCS → Vertex."""
+    import io
+    from .ingest.pipeline import VIDEO_MAX_BYTES
+    if blocked := _video_too_big(size):
+        return blocked
+    big = bool(size and size > VIDEO_MAX_BYTES)
+    # A big file is fetched from Telegram by the local Bot API server
+    # inside getFile itself — give it longer than the default 180s.
+    # (Pass nothing for small files: read_timeout=None means NO timeout.)
+    file = await ctx.bot.get_file(
+        file_id, **({"read_timeout": 900} if big else {}))
+    size = file.file_size or size
+    if blocked := _video_too_big(size):
+        return blocked
+    label = f"tg-video:{file_unique_id}"
+    if size and size > VIDEO_MAX_BYTES:
+        path = await file.download_to_drive()
+        return await pipeline.ingest_video_file(
+            str(path), label, caption=caption, mime_type=mime_type,
+            on_stage=on_stage)
+    bio = io.BytesIO()
+    await file.download_to_memory(out=bio)
+    return await pipeline.ingest_video(
+        bio.getvalue(), label, caption=caption,
+        mime_type=mime_type, on_stage=on_stage,
+    )
 
 
 async def _ingest_video_attachment(msg, ctx: ContextTypes.DEFAULT_TYPE,
                                    on_stage=None) -> dict:
     """Telegram video upload (msg.video) — screen recording/clip, NOT a
     YouTube link (that goes through pipeline.ingest_url). Gemini reads
-    the video natively (visual + audio) in one call."""
-    import io
+    the video natively (visual + audio)."""
     video = msg.video
-    if blocked := _video_too_big(getattr(video, "file_size", 0)):
-        return blocked
-    file = await ctx.bot.get_file(video.file_id)
-    bio = io.BytesIO()
-    await file.download_to_memory(out=bio)
-    label = f"tg-video:{video.file_unique_id}"
-    return await pipeline.ingest_video(
-        bio.getvalue(), label, caption=msg.caption or "",
-        mime_type=video.mime_type or "video/mp4", on_stage=on_stage,
-    )
+    return await _ingest_tg_video(
+        ctx, video.file_id, video.file_unique_id,
+        getattr(video, "file_size", 0), caption=msg.caption or "",
+        mime_type=video.mime_type or "video/mp4", on_stage=on_stage)
 
 
 async def _ingest_photo_attachment(msg, ctx: ContextTypes.DEFAULT_TYPE,
@@ -12112,6 +12143,7 @@ async def _ingest_message_locked(msg, ctx: ContextTypes.DEFAULT_TYPE,
             "kind": "video",
             "file_id": video.file_id,
             "file_unique_id": video.file_unique_id,
+            "file_size": video.file_size or 0,
             "mime_type": video.mime_type or "video/mp4",
             "caption": msg.caption or "",
         }
@@ -13345,13 +13377,9 @@ async def _retry_pending_ingest(ctx: ContextTypes.DEFAULT_TYPE,
                     mime_type=item.get("mime_type", "audio/ogg"),
                 )
             elif kind == "video":
-                import io as _io
-                file = await ctx.bot.get_file(item["file_id"])
-                bio = _io.BytesIO()
-                await file.download_to_memory(out=bio)
-                label = f"tg-video:{item['file_unique_id']}"
-                r = await pipeline.ingest_video(
-                    bio.getvalue(), label,
+                r = await _ingest_tg_video(
+                    ctx, item["file_id"], item["file_unique_id"],
+                    item.get("file_size"),
                     caption=item.get("caption", ""),
                     mime_type=item.get("mime_type", "video/mp4"),
                 )
