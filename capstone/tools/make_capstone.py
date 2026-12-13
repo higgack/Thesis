@@ -72,7 +72,8 @@ CONTENT = [                           # one line each, as the form's four lines
     ('활용방안 및 기대 효과', '턴키 전략, 소부장·학계 협력 등 기술 전략 수립에 활용'),
 ]
 ROLE = '연구 설계, 특허 데이터 구축·분석, 보고서 작성'
-PHOTO_BOX_MM = float(os.environ.get('PHOTO_BOX_MM', '27'))   # form: 36.8 mm; 27 mm is what page 1 holds under the filled table
+PHOTO_BOX_MM = float(os.environ.get('PHOTO_BOX_MM', '11'))   # form: 36.8 mm; in Word (HY중고딕) the filled table ends at 716.6 pt,
+                                                             # so 11 mm keeps the box on page 1 (27 mm went to a page of its own)
 APPROVAL = VER != '11'   # v11 (no 인준지) was a misunderstanding: the 인준지 stays, the professor-stamped copy is used (2026-12-13)
 # v8: fields the student filled in (2026-12-13)
 GUBUN = '간접'                                        # 직접 / 간접
@@ -284,7 +285,8 @@ class Builder:
         lt = doc.styles.add_style('목록 제목', WD_STYLE_TYPE.PARAGRAPH)
         lt.base_style = doc.styles['Normal']
         set_fonts(lt.element.get_or_add_rPr()); lt.font.size = Pt(16); lt.font.bold = True
-        # no outline level: the 목차 field picks it up with \t "목록 제목,5" (style toc 5, 13 pt regular as in the form)
+        # outline level 1 so Word's 목차 field lists it (v10's \t "목록 제목,5" was dropped when Word updated the field)
+        lt.element.get_or_add_pPr().append(el('w:outlineLvl', **{'w:val': 0}))
         # TOC styles
         for name, size, bold, left in (('toc 1', 13, True, 0), ('toc 2', 11, False, 1), ('toc 3', 11, False, 2),
                                        ('toc 4', 11, False, 0), ('toc 5', 13, False, 0)):
@@ -655,9 +657,9 @@ class Builder:
         self.body([b for b in blocks if b[0] not in ('front', 'fp')])
         # 목차 / 표 목차 / 그림 목차 before the marker
         n_before = len(doc.element.body) - 1        # new paragraphs go in before the body-level sectPr
-        toc = [('toc 5', t, pages.get('h:' + t, '?')) for t in ['표 목차', '그림 목차'] + self.fronts]
+        toc = [('toc 1', t, pages.get('h:' + t, '?')) for t in ['표 목차', '그림 목차'] + self.fronts]
         toc += [('toc %d' % lv, t, pages.get('h:' + t, '?')) for lv, t, p in self.heads]
-        self.toc_block('목  차', 'TOC \\o "1-3" \\h \\z \\u \\t "목록 제목,5"', toc)
+        self.toc_block('목  차', 'TOC \\o "1-3" \\h \\z \\u', toc)
         self.toc_block('표 목차', 'TOC \\h \\z \\f t', [('toc 4', t, pages.get('c:' + t, '?')) for k, t, p in self.caps
                                                     if k == 't'], page_break=True, list_title=True)
         self.toc_block('그림 목차', 'TOC \\h \\z \\f f', [('toc 4', t, pages.get('c:' + t, '?')) for k, t, p in self.caps
