@@ -74,6 +74,10 @@ CONTENT = [                           # one line each, as the form's four lines
 ROLE = '연구 설계, 특허 데이터 구축·분석, 보고서 작성'
 PHOTO_BOX_MM = float(os.environ.get('PHOTO_BOX_MM', '11'))   # form: 36.8 mm; in Word (HY중고딕) the filled table ends at 716.6 pt,
                                                              # so 11 mm keeps the box on page 1 (27 mm went to a page of its own)
+# From v13 the cached 목차 numbers follow the student's Word PDF (HY fonts) where the LibreOffice pass differs,
+# so the 목차 is right even if Word does not update the field (checked against the Word export of v10, 2026-12-13)
+WORD_TOC_PAGES = {'표 목차': 'iv', '그림 목차': 'v', '3.2. 기술 성장성 및 경쟁력 분석': '16', '3.2.1. 연도별 출원 추이 분석': '16'}
+USE_WORD_PAGES = VER.isdigit() and int(VER) >= 13
 APPROVAL = VER != '11'   # v11 (no 인준지) was a misunderstanding: the 인준지 stays, the professor-stamped copy is used (2026-12-13)
 # v8: fields the student filled in (2026-12-13)
 GUBUN = '간접'                                        # 직접 / 간접
@@ -659,6 +663,8 @@ class Builder:
         n_before = len(doc.element.body) - 1        # new paragraphs go in before the body-level sectPr
         toc = [('toc 1', t, pages.get('h:' + t, '?')) for t in ['표 목차', '그림 목차'] + self.fronts]
         toc += [('toc %d' % lv, t, pages.get('h:' + t, '?')) for lv, t, p in self.heads]
+        if USE_WORD_PAGES:
+            toc = [(sn, t, WORD_TOC_PAGES.get(t, pg)) for sn, t, pg in toc]
         self.toc_block('목  차', 'TOC \\o "1-3" \\h \\z \\u', toc)
         self.toc_block('표 목차', 'TOC \\h \\z \\f t', [('toc 4', t, pages.get('c:' + t, '?')) for k, t, p in self.caps
                                                     if k == 't'], page_break=True, list_title=True)
