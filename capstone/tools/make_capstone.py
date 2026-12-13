@@ -72,7 +72,8 @@ CONTENT = [                           # one line each, as the form's four lines
     ('활용방안 및 기대 효과', '턴키 전략, 소부장·학계 협력 등 기술 전략 수립에 활용'),
 ]
 ROLE = '연구 설계, 특허 데이터 구축·분석, 보고서 작성'
-PHOTO_BOX_MM = float(os.environ.get('PHOTO_BOX_MM', '36.8'))   # the form's 결과물 사진 box; lowered only if page 1 would overflow
+PHOTO_BOX_MM = float(os.environ.get('PHOTO_BOX_MM', '27'))   # form: 36.8 mm; 27 mm is what page 1 holds under the filled table
+APPROVAL = VER.isdigit() and int(VER) < 11   # from v11 no 인준지 (not required, student 2026-12-13; the report form has none)
 # v8: fields the student filled in (2026-12-13)
 GUBUN = '간접'                                        # 직접 / 간접
 PERIOD = '2025. 9. ~ 2026. 12.'                       # 프로젝트 총수행기간
@@ -644,7 +645,8 @@ class Builder:
         self.page(doc.sections[0])
         self.overview()
         doc.add_section(WD_SECTION.NEW_PAGE)
-        self.cover(); self.approval()
+        self.cover()
+        if APPROVAL: self.approval()
         doc.add_section(WD_SECTION.NEW_PAGE)
         # lists are written after the body (they need its headings and captions); keep a marker paragraph here
         marker = self.para(line=1); self.run(marker, '', size=1)
