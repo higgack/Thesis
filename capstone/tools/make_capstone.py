@@ -69,6 +69,18 @@ CONTENT = [                           # one line each, as the form's four lines
     ('활용방안 및 기대 효과', '턴키 전략, 소부장·학계 협력 등 기술 전략 수립에 활용'),
 ]
 ROLE = '연구 설계, 특허 데이터 구축·분석, 보고서 작성'
+# v8: fields the student filled in (2026-12-13)
+GUBUN = '간접'                                        # 직접 / 간접
+PERIOD = '2025. 9. ~ 2026. 12.'                       # 프로젝트 총수행기간
+ATTEND_ALL = '2명 (책임교수 강민구, 참여학생 이형규)'
+ATTEND_IN, ATTEND_OUT = '2명', '0명'
+COST = '정부출연금 : 0   / 민간부담금 : 현금 0   현물 0   / 합계 : 0'
+# 학생 소속기업 (None = not given yet; left blank)
+COMPANY = dict(                                       # public sources, 2026-12-13 (see README_ko.md)
+    name='어플라이드 머티어리얼즈 코리아', founded='1989년', address='경기도 성남시 분당구 양현로 322, 코리아디자인센터 5층',
+    ceo='박광선', phone='031-724-7000', homepage='www.appliedmaterials.com', fax=None,
+    products='반도체·디스플레이 제조 장비 및 서비스',
+    sales=['2023년 1조 2,426억원', '2024년 1조 3,292억원', '2025년 1조 5,564억원'], contact=None, email=None)
 
 
 def fail(msg):
@@ -387,32 +399,35 @@ class Builder:
         title = [(t, k) for t, k in TITLE_KO]
         H(M(0, 0, 0, 1), '프로젝트명'); V(M(0, 2, 0, 6), title)
         H(M(1, 0, 6, 0), '컨소시엄', '기업')
-        H(M(1, 1, 1, 6), '학생 소속기업   /   컨소시엄(패밀리 기업)      (중복체크 가능)')
+        H(M(1, 1, 1, 6), '■ 학생 소속기업   /   □ 컨소시엄(패밀리 기업)      (중복체크 가능)')
         for r, lab in ((2, '기업명'), (3, '주소'), (4, '대표자'), (5, '홈페이지'), (6, '주요 생산품')):
             H(C(r, 1), lab)
         H(M(2, 3, 2, 4), '설립일'); H(M(4, 3, 4, 4), '연락처'); H(M(5, 3, 5, 4), 'FAX'); H(M(6, 3, 6, 4), '매출현황', '(3년치)')
-        V(C(2, 2), blank()); V(M(2, 5, 2, 6), blank()); V(M(3, 2, 3, 6), blank())
-        V(C(4, 2), blank()); V(M(4, 5, 4, 6), blank()); V(C(5, 2), blank()); V(M(5, 5, 5, 6), blank())
-        V(C(6, 2), blank()); V(M(6, 5, 6, 6), blank())
+        co = lambda k: [(COMPANY[k], 'add')] if COMPANY[k] else blank()
+        V(C(2, 2), co('name')); V(M(2, 5, 2, 6), co('founded')); V(M(3, 2, 3, 6), co('address'))
+        V(C(4, 2), co('ceo')); V(M(4, 5, 4, 6), co('phone')); V(C(5, 2), co('homepage')); V(M(5, 5, 5, 6), co('fax'))
+        V(C(6, 2), co('products'))
+        if COMPANY['sales']: self.cell_text(M(6, 5, 6, 6), [[(l, 'add')] for l in COMPANY['sales']])
+        else: V(M(6, 5, 6, 6), blank())
         H(M(7, 0, 15, 0), '산학', '프로젝트', '개요')
         H(C(7, 1), '책임교수'); V(C(7, 2), [(ADVISOR, 'fill'), (' / 기술경영전문대학원 교수', None)])
         H(M(7, 3, 7, 4), '연락처'); V(M(7, 5, 7, 6), blank())
-        H(C(8, 1), '실무담당자'); V(C(8, 2), blank()); H(M(8, 3, 8, 4), 'e-mail'); V(M(8, 5, 8, 6), blank())
+        H(C(8, 1), '실무담당자'); V(C(8, 2), co('contact')); H(M(8, 3, 8, 4), 'e-mail'); V(M(8, 5, 8, 6), co('email'))
         H(C(9, 1), '참여학생명'); V(M(9, 2, 9, 6), [(NAME + ' / ', None), (STUDENT_ID, 'fill'), (' / 석사과정', None)])
         H(C(10, 1), '참여학생의 역할'); V(M(10, 2, 10, 6), [(ROLE, 'fill')])
-        H(C(11, 1), '전체 참석자'); V(M(11, 2, 11, 6), blank())
-        H(C(12, 1), '내부 참석자'); V(M(12, 2, 12, 3), blank()); H(M(12, 4, 12, 5), '외부 참석자'); V(C(12, 6), blank())
+        H(C(11, 1), '전체 참석자'); V(M(11, 2, 11, 6), [(ATTEND_ALL, 'add')])
+        H(C(12, 1), '내부 참석자'); V(M(12, 2, 12, 3), [(ATTEND_IN, 'add')]); H(M(12, 4, 12, 5), '외부 참석자'); V(C(12, 6), [(ATTEND_OUT, 'add')])
         H(C(13, 1), '구분')
         c = M(13, 2, 13, 6)
-        self.cell_text(c, [[('직접 / 간접', 'fill')]])
+        self.cell_text(c, [[(GUBUN, 'add')]])
         for line in ('* 직접 : 우리사업의 예산을 통해 지원·참여·운영되고 성과가 발생하여 사사표기가 가능한 경우',
                      '   간접 : 우리사업의 수혜인원이 참여한 타사업과의 연계 성과'):
             q = c.add_paragraph(); self.pfmt(q, align=WD_ALIGN_PARAGRAPH.LEFT, line=15, left=3, hanging=0)
             self.run(q, line, size=9, font=GOTHIC, scale=95)
         H(C(14, 1), '프로젝트 투입비용', '(정부출연금, 천원)')
-        V(M(14, 2, 14, 6), [('정부출연금 :          / 민간부담금 : 현금          현물          / 합계 :          ', 'fill')],
+        V(M(14, 2, 14, 6), [(COST, 'add')],
           align=WD_ALIGN_PARAGRAPH.LEFT)
-        H(C(15, 1), '프로젝트', '총수행기간'); V(M(15, 2, 15, 6), blank())
+        H(C(15, 1), '프로젝트', '총수행기간'); V(M(15, 2, 15, 6), [(PERIOD, 'add')])
         H(M(16, 0, 16, 1), '프로젝트 주제'); V(M(16, 2, 16, 6), [(TOPIC, 'fill')])
         H(M(17, 0, 17, 1), '프로젝트 내용')
         c = M(17, 2, 17, 6)
