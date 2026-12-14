@@ -16,7 +16,10 @@ guide (4-1 학위논문 작성 안내):
   body pages  the form's section: A4, top/bottom 40 mm, left/right 35 mm, header/footer 15 mm; HY신명조 11 pt
               (the form: 10-11 pt), justified, first line indented two characters, line pitch 160 % (the HWP form);
               제N장 16 pt bold centred on a new page, 제M절 13 pt bold, as in the form
-  ABSTRACT    English title, then "surname, given name / Dept. / Graduate School / University" (no "The")
+  ABSTRACT    English title, then "surname, given name / Dept. / Graduate School / University" (no "The"); the
+              wording the 행정팀 gave on 2026-12-14: "Dept. of Technology and Innovation Management /
+              Graduate School of Technology and Innovation Management / Hanyang University" (the source .md
+              files up to v78 still carry the older "Dept. of Technology Management"; fix it there when rebuilding)
   pledges     the university's Korean and English texts; degree, department, supervisor and name filled in; date and
               signature left for the student (the guide: signed in the submission period)
 The three lists (목차, 표 목차, 그림 목차) are Word TOC fields (Word offers to update them when the file is opened);
