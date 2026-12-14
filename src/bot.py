@@ -2038,7 +2038,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 📚 <b>위키</b>(매시 정시·요약 1일1회): /wiki · /wiki_today · /wiki_recent · /wiki_new · /wiki_lint · /wiki_status · /wiki_cost · /wiki_run · /wiki_drain · /wiki_split · /wiki_dedup · /wiki_prune · /wiki_prune_confirm · /wiki_fix · /wiki_fix_confirm · /wiki_rename · /wiki_delete · /wiki_backfill · /wiki_pending · /wiki_failed · /wiki_off · /wiki_on · 상세: /wiki_guide
 
 📒 <b>학습 노트</b>: /notes · /notes_resync · 상세: /notes_guide
-🔖 <b>링크 보관함</b>(원본만·₩0): /links [kw] · /links_bind · 상세: /links_guide
+🔖 <b>링크 보관함</b>(링크·파일·글 원본만·₩0): /links [kw] · /links_bind · 상세: /links_guide
 
 🇰🇷 <b>한국</b>
   KIPRIS: /company_patents · /patent_detail · /citing_patents
@@ -2632,6 +2632,8 @@ WIKI_ENABLED=0(Chroma/meta.db 안 건드려 끄면 기존 RAG 그대로) · 상�
 링크만 붙여넣어도 저장된다(#·메모는 선택). 제목은 링크에서 자동으로 가져오고,
 못 가져오면 주소로 두었다가 대시보드에서 ✏ 제목으로 바꾸면 된다.
 링크와 함께 적은 글은 메모로 저장(선택). 링크 여러 개도 한 번에.
+<b>글만</b>(링크·파일 없이) 올리면 글 자체를 보관한다 — 제목은 첫 줄, 대시보드에서
+누르면 전문이 열리고 /links 검색은 본문까지 찾는다. 같은 글을 또 올리면 새로 안 만든다.
 <b>파일</b>(PDF·워드·PPT·엑셀·한글·사진·영상·음성)도 올리면 보관 목록에 들어간다
 (학습 안 함, ₩0). 원본은 그 텔레그램 글 자체 — VM에는 받지 않고, 대시보드에서
 누르면 텔레그램의 그 글로 열린다. 보관함 채널의 글을 지우면 원본도 사라진다.
@@ -2647,7 +2649,7 @@ WIKI_ENABLED=0(Chroma/meta.db 안 건드려 끄면 기존 RAG 그대로) · 상�
 <b>명령어</b>
 • <b>/links_guide</b> 링크 보관함 설명서(목적·연결·올리는 법·정리·비용)
 • <b>/links</b> 보관함 개수 + 최근 15개
-• <b>/links &lt;검색어&gt;</b> 보관함에서 찾기(제목·주소·메모). 영문은 단어
+• <b>/links &lt;검색어&gt;</b> 보관함에서 찾기(제목·주소·메모·글 본문). 영문은 단어
   앞부분 기준 — "SEA"가 research에는 안 걸림. 보관함 채널에서 쳐도 됨.
 • 목록에는 <b>보관함 채널에 올린 것만</b> 나온다. 같은 것을 학습노트·RAG 채널에도
   올렸으면 📝·🧠 표시로 연결(학습노트·RAG에만 올린 건 안 나옴).

@@ -136,8 +136,8 @@ async def process(link_id: int) -> dict | None:
         row = await asyncio.to_thread(bookmarks.get, link_id)
         if not row:
             return None
-        if (row.get("url_key") or "").startswith("tgfile:"):
-            return row          # a stored file — no archive.org / text copy
+        if (row.get("url_key") or "").startswith(("tgfile:", "tgtext:")):
+            return row          # a stored file / text post — no copies to make
         await asyncio.to_thread(bookmarks.SNAP_DIR.mkdir,
                                 parents=True, exist_ok=True)
         fields: dict = {}

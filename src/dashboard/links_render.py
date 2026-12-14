@@ -204,7 +204,8 @@ function row(it){
     var o = el('a', 'act', '↗ 원문'); o.href = it.url; o.target = '_blank';
     o.rel = 'noopener'; acts.appendChild(o);
   } else if (it.open) {
-    var f = el('a', 'act', '📎 파일 열기'); f.href = API + it.open;
+    var f = el('a', 'act', bm && bm.is_text ? '📄 전문 보기' : '📎 파일 열기');
+    f.href = API + it.open;
     f.target = '_blank'; acts.appendChild(f);
   } else if (!it.tg) {
     acts.appendChild(el('span', 'act off',
@@ -219,7 +220,7 @@ function row(it){
     n.href = '/' + TOKEN + '/notes/note-' + encodeURIComponent(it.note_id) + '.html';
     acts.appendChild(n);
   }
-  if (bm && !bm.is_file) {
+  if (bm && !bm.is_file && !bm.is_text) {
     if (bm.archive_url) {
       var w = el('a', 'act', '🗄 archive.org'); w.href = bm.archive_url;
       w.target = '_blank'; w.rel = 'noopener'; acts.appendChild(w);
@@ -597,7 +598,9 @@ def snap_page(row: dict, text: str, token: str) -> str:
     writes ("# title / 원문: / 보관: / ---"); that header is replaced by
     the meta card built from the DB row, so only the body is rendered."""
     body = text
-    if "\n---\n" in text[:2000]:
+    # A text post has no archive.py header — its own "---" line is content.
+    text_post = (row.get("url_key") or "").startswith("tgtext:")
+    if not text_post and "\n---\n" in text[:2000]:
         body = text.split("\n---\n", 1)[1]
     title = row.get("title") or row.get("url") or "본문 보관본"
     url = row.get("url") or ""
@@ -605,7 +608,8 @@ def snap_page(row: dict, text: str, token: str) -> str:
     acts = []
     if url.startswith(("http://", "https://")):
         acts.append(f"<a class='act' href='{_esc(url)}' target='_blank' "
-                    "rel='noopener noreferrer'>↗ 원문</a>")
+                    "rel='noopener noreferrer'>"
+                    f"{'✈ 텔레그램에서 열기' if text_post else '↗ 원문'}</a>")
     au = row.get("archive_url") or ""
     if au.startswith("https://"):
         acts.append(f"<a class='act' href='{_esc(au)}' target='_blank' "
@@ -624,10 +628,13 @@ def snap_page(row: dict, text: str, token: str) -> str:
         "purify.min.js'></script></head><body><main>"
         f"<div class='meta'><h1>{_esc(title)}</h1>"
         f"<div class='src'>{_esc(url)}</div>"
-        f"<div class='src'>📄 본문 보관본 · 보관 {_esc(saved)}</div>"
+        f"<div class='src'>{'✍ 보관함에 올린 글' if text_post else '📄 본문 보관본'}"
+        f" · 보관 {_esc(saved)}</div>"
         f"<div class='acts'>{''.join(acts)}</div>"
-        "<div class='note'>봇이 페이지에서 읽어 둔 글자 사본이야. 표·차트가 "
-        "이미지인 페이지는 그림이 빠지거나 만료될 수 있어.</div></div>"
+        + ("<div class='note'>보관함 채널에 올린 글 그대로야.</div></div>"
+           if text_post else
+           "<div class='note'>봇이 페이지에서 읽어 둔 글자 사본이야. 표·차트가 "
+           "이미지인 페이지는 그림이 빠지거나 만료될 수 있어.</div></div>") +
         "<article id='article'>불러오는 중…</article>"
         f"<script type='application/json' id='md'>{payload}</script>"
         f"<script>{_SNAP_JS}</script></main></body></html>"

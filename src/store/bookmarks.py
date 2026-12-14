@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS links (
   reply_chat TEXT DEFAULT '',
   file_name TEXT DEFAULT '',
   file_size INTEGER DEFAULT 0,
-  tg_link TEXT DEFAULT ''
+  tg_link TEXT DEFAULT '',
+  body TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_links_created ON links(created DESC);
 CREATE TABLE IF NOT EXISTS settings (
@@ -121,7 +122,8 @@ def _conn():
             for col, ddl in (("reply_chat", "TEXT DEFAULT ''"),
                              ("file_name", "TEXT DEFAULT ''"),
                              ("file_size", "INTEGER DEFAULT 0"),
-                             ("tg_link", "TEXT DEFAULT ''")):
+                             ("tg_link", "TEXT DEFAULT ''"),
+                             ("body", "TEXT DEFAULT ''")):
                 if col not in cols:
                     c.execute(f"ALTER TABLE links ADD COLUMN {col} {ddl}")
             # The first deploy (749d6a7) had preset note buckets; a link
@@ -230,6 +232,7 @@ KIND_LABELS = {
     "youtube": "▶ 유튜브", "notion": "N 노션", "evernote": "E 에버노트",
     "blog": "✎ 블로그", "x": "𝕏 X", "paper": "📄 논문", "pdf": "PDF",
     "web": "🌐 웹", "file": "📎 파일", "image": "🖼 이미지",
+    "text": "✍ 글",
 }
 _IMG_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".bmp"}
 
@@ -464,13 +467,70 @@ def add_file(file_uid: str, file_name: str, *, size: int = 0,
         return dict(row), True
 
 
+def is_text(row: dict) -> bool:
+    """A text-only post (no link, no file) kept as itself."""
+    return (row.get("url_key") or "").startswith("tgtext:")
+
+
+def _text_title(text: str) -> str:
+    """First non-empty line, minus markdown/bullet lead-ins — the owner
+    writes the title on top (2026-12-14: 「27년 투자를 대하는 나의 태도」)."""
+    for ln in (text or "").splitlines():
+        t = re.sub(r"^[\s#>*\-•·]+", "", ln).strip().strip("*_").strip()
+        if t:
+            return t[:120]
+    return "글"
+
+
+def add_text(text: str, *, tags: list[str] | None = None, chat_id: str = "",
+             msg_id: int = 0, tg_link: str = "",
+             created: str = "") -> tuple[dict, bool]:
+    """A post with no link and no file (owner request 2026-12-14): the
+    text itself is the original. Title = its first line; full text in
+    `body` (searchable) and in SNAP_DIR/<id>.md (the 📄 page). Identity
+    = a hash of the text, so posting the same text twice is one row.
+    No archive.org, no copy job (archive_state='none', snap_state='ok')."""
+    import hashlib
+    body = (text or "").strip()
+    norm = re.sub(r"\s+", " ", body)
+    key = "tgtext:" + hashlib.sha1(norm.encode("utf-8")).hexdigest()[:20]
+    with _conn() as c:
+        row = c.execute("SELECT * FROM links WHERE url_key=?", (key,)).fetchone()
+        if row:
+            return dict(row), False
+        own = {r[0] for r in c.execute("SELECT name FROM cats")}
+        cat = next((t for t in (tags or []) if t in own), UNCAT)
+        cur = c.execute(
+            "INSERT INTO links (url, url_key, title, kind, tags, category, "
+            "created, chat_id, msg_id, archive_state, snap_state, tg_link, "
+            "body) VALUES (?,?,?,?,?,?,?,?,?,'none','pending',?,?)",
+            (tg_link or key, key, _text_title(body), "text",
+             _merge_tags("", tags or []), cat, created or _now(),
+             str(chat_id or ""), int(msg_id or 0), tg_link, body))
+        lid = cur.lastrowid
+    # The .md copy is what /links/snap/<id> renders; written outside the
+    # transaction. A failed write leaves snap_state 'pending' — the text is
+    # still in `body`, so nothing is lost.
+    try:
+        SNAP_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = SNAP_DIR / f"{lid}.md.tmp"
+        tmp.write_text(body + "\n", encoding="utf-8")
+        os.replace(tmp, SNAP_DIR / f"{lid}.md")
+        set_fields(lid, snap_file=f"{lid}.md", snap_len=len(body),
+                   snap_state="ok")
+    except OSError:
+        log.exception("bookmark text copy write failed for #%s", lid)
+    return get(lid) or {}, True
+
+
 def needs_work(limit: int = 20) -> list[dict]:
     """Links whose archive.org copy or text copy is still missing, oldest
     first, under the attempt cap."""
     with _conn() as c:
         rows = c.execute(
             "SELECT * FROM links WHERE attempts < ? "
-            "AND url_key NOT LIKE 'tgfile:%' AND "
+            "AND url_key NOT LIKE 'tgfile:%' "
+            "AND url_key NOT LIKE 'tgtext:%' AND "
             "(archive_state IN ('pending','fail') OR "
             " snap_state IN ('pending','fail')) "
             "ORDER BY id LIMIT ?", (MAX_ATTEMPTS, limit)).fetchall()
@@ -783,7 +843,8 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
         cut = since()
     except sqlite3.Error:
         cut = ""
-    w, a = _like_clause(["title", "url", "tags", "memo", "file_name"], toks)
+    w, a = _like_clause(["title", "url", "tags", "memo", "file_name", "body"],
+                        toks)
     if cut:
         w += " AND created >= ?"
         a.append(cut)
@@ -807,9 +868,11 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
     for r in rows:
         if toks and not ok(" ".join((r["title"] or "", r["url"] or "",
                                      r["tags"] or "", r["memo"] or "",
-                                     r["file_name"] or ""))):
+                                     r["file_name"] or "",
+                                     r["body"] or ""))):
             continue
         is_file = r["url_key"].startswith("tgfile:")
+        text_row = is_text(r)
         kind_ = r["kind"] or kind_of(r["url"])
         if kind and kind_ != kind:
             continue
@@ -823,17 +886,25 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
             continue
         copy = snap_path(r)
         has_copy = bool(copy and copy.exists())
-        if is_file:
+        if text_row:
+            opener = f"snap/{r['id']}" if has_copy else ""
+        elif is_file:
             opener = f"snap/{r['id']}" if has_copy else ""
             if not opener and hit.get("file") and learned_file(hit["file"]):
                 from urllib.parse import quote
                 opener = f"learned?name={quote(Path(hit['file']).name)}"
         else:
             opener = r["url"]
+        if text_row:
+            rest = (r["body"] or "").split("\n", 1)
+            sub = re.sub(r"\s+", " ", rest[1] if len(rest) > 1 else "")
+            sub = sub.strip()[:160]
+        else:
+            sub = r["file_name"] if is_file else r["url"]
         items.append({
-            "url": "" if is_file else r["url"],
+            "url": "" if (is_file or text_row) else r["url"],
             "title": r["title"] or (r["file_name"] if is_file else r["url"]),
-            "kind": kind_, "sub": r["file_name"] if is_file else r["url"],
+            "kind": kind_, "sub": sub,
             "open": opener, "tg": r["tg_link"] or "",
             "date": _kst(r["created"] or "", False),
             "note_id": hit.get("note_id", ""), "doc_id": hit.get("doc_id", ""),
@@ -841,7 +912,8 @@ def search_all(q: str = "", *, src: str = "all", kind: str = "",
             "bm": {k: r[k] for k in (
                 "id", "tags", "memo", "important", "archive_url",
                 "archive_state", "snap_state", "snap_len", "snap_file",
-                "file_size")} | {"snap": has_copy, "is_file": is_file},
+                "file_size")} | {"snap": has_copy, "is_file": is_file,
+                                 "is_text": text_row},
         })
     total = len(items)
     page = items[offset:offset + limit]

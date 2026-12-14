@@ -49,6 +49,9 @@ _LINKS_GUIDE_TEXT = """🔖 <b>링크 보관함 사용법</b>
 • <b>링크</b>: 그냥 붙여넣기. 여러 개도 한 번에.
 • <b>파일</b>: PDF·워드·PPT·엑셀·한글·사진·영상·음성을 그냥 올리기.
 • 같이 적은 글은 <b>메모</b>로 저장(선택). 태그·형식 필요 없음.
+• <b>글만</b>(링크·파일 없이): 글 자체를 그대로 보관. 제목은 <b>첫 줄</b>
+  (대시보드에서 ✏ 제목으로 바꿀 수 있음). 대시보드에서 누르면 전문이 열리고,
+  검색은 본문까지 찾는다. 같은 글을 또 올리면 새로 만들지 않는다.
 • 같은 링크(추적용 ?utm 꼬리표만 다른 것 포함)·같은 파일을 또 올리면 새로
   만들지 않고 메모만 합친다.
 
@@ -79,7 +82,7 @@ _LINKS_GUIDE_TEXT = """🔖 <b>링크 보관함 사용법</b>
 
 <b>7. 명령어</b>
 • /links — 보관함 개수 + 최근 15개
-• /links &lt;검색어&gt; — 보관함에서 찾기(제목·주소·메모)
+• /links &lt;검색어&gt; — 보관함에서 찾기(제목·주소·메모·글 본문)
 • /links_guide — 이 설명서 (보관함 채널에서 /help 를 쳐도 나옴)
 • /links_bind — 채널 연결(채널 안에서 입력)
 
@@ -207,6 +210,13 @@ async def _save_attachment(att: dict, memo: str, msg, tg: str, ctx):
 
 def _status_line(row: dict) -> str:
     """One link's line in the channel reply."""
+    if bookmarks.is_text(row):
+        base = _dash_base()
+        t = _esc((row.get("title") or "글")[:90])
+        if base:
+            t = f"<a href=\"{_esc(base)}/links/snap/{row['id']}\">{t}</a>"
+        return (f"✍ <b>#{row['id']}</b> {t}"
+                f"\n   📄 글 {int(row.get('snap_len') or 0):,}자 보관")
     if (row.get("url_key") or "").startswith("tgfile:"):
         size = int(row.get("file_size") or 0)
         mb = f" ({size / 1048576:.1f}MB)" if size else ""
@@ -281,8 +291,12 @@ def _item_link(row: dict) -> str:
         return ""
     from urllib.parse import quote
     is_file = (row.get("url_key") or "").startswith("tgfile:")
-    q = (row.get("file_name") or row.get("title") or "") if is_file \
-        else row.get("url") or ""
+    if bookmarks.is_text(row):
+        q = row.get("title") or ""
+    elif is_file:
+        q = row.get("file_name") or row.get("title") or ""
+    else:
+        q = row.get("url") or ""
     return f"{base}/links/?q={quote(q[:300])}"
 
 
@@ -299,7 +313,11 @@ def _dm_text(rows: list[tuple] | list[dict]) -> str:
                                    else r.get("url")) or ""
         lines.append(f"• <b>{_esc(title[:120])}</b>")
         bits = [f"📂 {_esc(r.get('category') or bookmarks.UNCAT)}"]
-        if is_file:
+        if bookmarks.is_text(r):
+            bits.append(f"✍ 글 {len(r.get('body') or ''):,}자")
+            if r.get("tg_link"):
+                bits.append(f"<a href=\"{_esc(r['tg_link'])}\">✈ 원본 글</a>")
+        elif is_file:
             size = int(r.get("file_size") or 0)
             bits.append("📎 파일" + (f" {size / 1048576:.1f}MB" if size else ""))
             if r.get("tg_link"):
@@ -345,14 +363,27 @@ async def handle_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     urls, tags, memo = bookmarks.parse_post(text, _post_urls(msg))
     att = _attachment(msg)
     if not urls and not att:
-        if text.strip() and not cmd.startswith("/"):
-            try:
-                await ctx.bot.send_message(
-                    chat_id=config.TELEGRAM_OWNER_ID,
-                    text="🔖 링크나 파일이 없는 글이라 보관하지 않았어 "
-                         "(링크 보관함 채널은 원본 보관 전용).")
-            except Exception:
-                log.exception("bookmark empty-post DM failed")
+        # A text-only post is kept as itself (owner request 2026-12-14):
+        # title = its first line, full text on the dashboard. ₩0.
+        if not text.strip() or cmd.startswith("/"):
+            return
+        row, created = await asyncio.to_thread(
+            bookmarks.add_text, text, tags=tags, chat_id=str(msg.chat.id),
+            msg_id=msg.message_id, tg_link=_tg_link(msg),
+            created=_posted_at(msg))
+        log.info("🔖 saved text #%s from msg=%s (%d chars, new=%s)",
+                 row.get("id"), msg.message_id, len(text), created)
+        owner = config.TELEGRAM_OWNER_ID
+        try:
+            sent = await ctx.bot.send_message(
+                chat_id=owner, text=_dm_text([(row, created)]),
+                parse_mode="HTML", disable_web_page_preview=True)
+            if created and row.get("id"):
+                await asyncio.to_thread(
+                    bookmarks.set_fields, row["id"],
+                    reply_id=sent.message_id, reply_chat=str(owner))
+        except Exception:
+            log.exception("bookmark text DM confirmation failed")
         return
     urls = urls[:_MAX_URLS]
     tg = _tg_link(msg)

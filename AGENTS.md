@@ -886,6 +886,12 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   The dashboard groups rows into 월 → 일 `<details>` (same CSS as the
   notes page; newest day open), built client-side as `/links/api` pages
   arrive, so 더 보기 rows land in their own day.
+- **A text-only post is kept as itself** (owner 2026-12-14; it used to be
+  refused with 「링크나 파일이 없는 글이라 보관하지 않았어」): `bookmarks.add_text`,
+  `url_key` = `tgtext:<sha1 of the whitespace-normalised text>` (same text
+  twice = one row), title = first line, full text in the `body` column
+  (searched) + `data/bookmarks/<id>.md` (the 📄 page). No archive.org and
+  no copy job — `needs_work`/`archive.process` skip `tgtext:` like `tgfile:`.
 - Nothing enters the 🔖 archive automatically — only what the owner posts
   to its channel. A notes-failure auto-stash existed briefly and was
   removed the same day (owner: it doesn't fit the channel's purpose).
