@@ -11874,6 +11874,8 @@ def _video_too_big(size: int | None) -> dict | None:
     limit = video_size_limit()
     if size and size > limit:
         mb = size // (1024 * 1024)
+        log.warning("video refused: %dMB > limit %dMB", mb,
+                    limit // (1024 * 1024))
         return {"status": "empty",
                 "title": f"영상 {mb}MB — 처리 한도 {limit // (1024 * 1024)}MB 초과 "
                          f"(짧게 잘라서 다시, 긴 영상은 유튜브 업로드 후 링크로)"}

@@ -526,6 +526,8 @@ async def _process_study_post_inner(msg, ctx: ContextTypes.DEFAULT_TYPE,
             limit = video_size_limit()
             size = int(getattr(video, "file_size", 0) or 0)
             if size > limit:
+                log.warning("notes video refused: %dMB > limit %dMB",
+                            size // (1024 * 1024), limit // (1024 * 1024))
                 raise ValueError(
                     f"영상 {size // (1024 * 1024)}MB — 처리 한도 "
                     f"{limit // (1024 * 1024)}MB 초과. "

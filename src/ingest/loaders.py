@@ -1864,6 +1864,8 @@ def _transcribe_video_file(path: str, mime_type: str = "video/mp4") -> str:
         # 25-min per-message ingest timeout.
         with ThreadPoolExecutor(max_workers=min(4, len(spans))) as ex:
             texts = list(ex.map(_one, spans))
+        log.info("video bucket ok: %s, %d/%d segments, %ds",
+                 name, sum(1 for t in texts if t), len(spans), int(dur or 0))
         if not any(texts):
             return ""
         if len(spans) == 1:
