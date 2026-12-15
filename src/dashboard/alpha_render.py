@@ -75,6 +75,9 @@ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5p
 background:var(--panel-alt);border-radius:6px}
 code{padding:1px 5px} pre{padding:10px 12px;overflow-x:auto;margin:6px 0}
 .empty{color:var(--muted);font-size:13.5px}
+section h3{font-size:14.5px;margin:16px 0 6px;color:var(--heading)}
+details{margin-top:10px} summary{cursor:pointer;color:var(--accent);font-size:13.5px}
+pre.doc{white-space:pre-wrap;word-break:break-word;max-height:480px;overflow-y:auto}
 """
 
 
@@ -133,6 +136,95 @@ def _coverage_svg(cov: list[dict]) -> str:
             "<i style='background:var(--due)'></i>추출 부족일"
             "<i style='background:var(--danger)'></i>수집 공백일 · 막대에 마우스를 "
             "올리면 숫자</div>")
+
+
+_STATUS_KO = {"proposed": "제안", "to_implement": "구현 대기",
+              "implemented": "구현됨", "checked": "점검 통과",
+              "queued": "대기열", "running": "실행 중", "finished": "실행 끝",
+              "analyzed": "분석됨", "done": "완료", "failed": "실패"}
+
+
+def _fmt(v) -> str:
+    if v is None:
+        return "–"
+    return f"{v:,.4f}".rstrip("0").rstrip(".") if abs(v) < 1000 else f"{v:,.0f}"
+
+
+def _lab_html() -> str:
+    """🧪 실험 결과 — the ~/stock AlphaLab campaign on our signals."""
+    from ..analysis import lab as L
+    try:
+        d = L.summary()
+    except Exception:
+        log.exception("alpha lab summary failed")
+        d = {"connected": False, "reason": "읽기 실패 (로그 확인)"}
+    head = ("<section><h2>🧪 실험 결과 (stock 알파랩)</h2>"
+            "<p class='help'>stock 쪽 알파랩이 아래 언급 신호로 돌린 실험. "
+            "이 캠페인 결과는 여기에만 보여.</p>")
+    if not d.get("connected"):
+        return (head + f"<div class='empty'>{_esc(d.get('reason', ''))} — stock 쪽 "
+                "알파랩을 <code>--workspace ~/alpha_mentions</code> 로 돌리면 "
+                "여기에 실험 현황·순위·플레이북이 나타나.</div></section>")
+    m = d["metric"]
+    cnt = d["counts"]
+    order = ["running", "queued", "checked", "implemented", "to_implement",
+             "proposed", "finished", "analyzed", "done", "failed"]
+    chips = " · ".join(f"{_STATUS_KO.get(k, k)} {cnt[k]}"
+                       for k in order + sorted(set(cnt) - set(order)) if cnt.get(k))
+    best = d["curve"][-1] if d["curve"] else None
+    cards = ("<div class='stats'>"
+             f"<div class='card'><div class='label'>실험 수</div>"
+             f"<div class='value'>{d['total']}</div></div>"
+             f"<div class='card'><div class='label'>최고 {_esc(m['name'])}"
+             f" ({'클수록' if m['maximize'] else '작을수록'} 좋음)</div>"
+             f"<div class='value'>{_fmt(best)}</div></div>"
+             f"<div class='card'><div class='label'>최고 기록 추이</div>"
+             f"<div class='value'>{_spark_float(d['curve'], m['maximize'])}</div></div>"
+             "</div>"
+             f"<p class='help'>상태: {_esc(chips) or '–'}</p>")
+    if d["board"]:
+        board = ("<div class='tw'><table><thead><tr><th>#</th>"
+                 "<th class='name'>실험 · 가설</th>"
+                 f"<th>{_esc(m['name'])}</th><th>끝난 시각</th></tr></thead><tbody>"
+                 + "".join(
+                     f"<tr><td class='rank'>{i}</td><td class='name'><b>"
+                     f"{_esc(r['name'])}</b><br><span class='help'>"
+                     f"{_esc((r.get('hypothesis') or r.get('description') or '')[:160])}"
+                     f"</span></td><td><b>{_fmt(r['metric'])}</b></td>"
+                     f"<td>{_esc(r.get('finished', ''))}</td></tr>"
+                     for i, r in enumerate(d["board"], 1))
+                 + "</tbody></table></div>")
+    else:
+        board = "<div class='empty'>아직 결과가 나온 실험 없음</div>"
+    recent = "".join(
+        f"<li><b>{_esc(_STATUS_KO.get(r['status'], r['status']))}</b> "
+        f"{_esc(r['name'])} <span class='help'>{_esc(r.get('finished', ''))}"
+        f"{' · ⚠️ ' + _esc((r.get('error') or '')[:80]) if r.get('error') else ''}"
+        "</span></li>" for r in d["recent"])
+    extra = ""
+    if d.get("playbook"):
+        extra += ("<details><summary>📘 플레이북 (전략가가 쌓은 교훈)</summary>"
+                  f"<pre class='doc'>{_esc(d['playbook'])}</pre></details>")
+    if d.get("milestone"):
+        extra += (f"<details><summary>📝 최신 마일스톤 리포트 "
+                  f"({_esc(d['milestone_name'])})</summary>"
+                  f"<pre class='doc'>{_esc(d['milestone'])}</pre></details>")
+    return (head + cards + "<h3>🏆 순위 Top 10</h3>" + board
+            + "<h3>🕒 최근 움직임</h3><ul class='chk'>" + recent + "</ul>"
+            + extra + "</section>")
+
+
+def _spark_float(vals: list, maximize: bool, w: int = 120, h: int = 26) -> str:
+    if len(vals) < 2:
+        return "–"
+    lo, hi = min(vals), max(vals)
+    span = (hi - lo) or 1
+    step = w / (len(vals) - 1)
+    pts = " L".join(f"{i * step:.1f},{h - 2 - ((v - lo) / span) * (h - 4):.1f}"
+                    for i, v in enumerate(vals))
+    return (f"<svg class='spark' width='{w}' height='{h}' viewBox='0 0 {w} {h}' "
+            f"role='img' aria-label='실험 {len(vals)}개 동안 최고 기록 변화'>"
+            f"<path d='M{pts}'/></svg>")
 
 
 def _page(token: str) -> str:
@@ -213,6 +305,7 @@ def _page(token: str) -> str:
         f"<div class='value'>{prog}</div></div>"
         f"<div class='card'><div class='label'>마지막 집계 (KST)</div>"
         f"<div class='value' style='font-size:15px'>{_esc(upd)}</div></div></div>"
+        f"{_lab_html()}"
         "<section><h2>🔥 언급 급증 Top 20</h2>"
         "<p class='help'>최근 7일 동안 언급한 문서 수를 직전 28일 평소 수준과 비교. "
         "점수 = 최근 7일 ÷ (평소 7일치 + 1), 1.5 이상만. 늦게 읽은 옛 문서는 빼고 셈. "
@@ -250,6 +343,11 @@ def _page(token: str) -> str:
 def _signature(token: str) -> str:
     from ..analysis import signals as S
     parts = [token, datetime.now(S.KST).strftime("%Y-%m-%d %H")]
+    try:
+        from ..analysis import lab as L
+        parts.append(L.signature())
+    except Exception:
+        parts.append("lab?")
     for p in (S.DB, Path(str(S.DB) + "-wal")):
         try:
             s = p.stat()

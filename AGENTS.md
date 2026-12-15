@@ -926,6 +926,15 @@ AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
   `checks.json`; downloadable at `/<token>/alpha/export/<name>` (fixed name
   list, basic-auth + token). Host path `~/Thesis/data/alpha/` for `~/stock`.
 - Telegram parity: `/alpha` (owner only) = the same surge list + warnings.
+- **Experiment RESULTS show here only** (owner 2026-12-15: stock's own
+  AlphaLab dashboard is for other work). The campaign runs with workspace
+  `~/alpha_mentions` (host, OUTSIDE the repo — AlphaLab's agent has a shell),
+  bind-mounted `:ro` at `/app/alpha_lab` (`ALPHA_LAB_DIR`). `analysis/lab.py`
+  reads `experiments.db` via a copy in `data/alpha/lab_snapshot/` (a WAL db
+  can't be opened on a ro mount), `adapter/manifest.json` for the metric
+  and direction, `playbook.md`, `output/04_milestone_*.md`. Missing folder
+  = "not connected", never an error. The host folder must exist (VM user)
+  before the mount first deploys, or Docker creates it root-owned.
 
 ## Study notes (`src/notes/`, 체화 channel)
 

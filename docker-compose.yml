@@ -25,6 +25,13 @@ services:
     volumes:
       - ./data:/app/data
       - tg-bot-api-data:/var/lib/telegram-bot-api
+      # 🧪 Alpha Lab: the ~/stock AlphaLab campaign on our mention signals
+      # writes its workspace here; the bot only READS it (results shown on
+      # our 🧪 Alpha page). Kept outside the repo — AlphaLab runs an agent
+      # with a shell and must not work next to data/. Create the host
+      # folder as the VM user BEFORE this mount first deploys, or Docker
+      # creates it root-owned and the campaign can't write to it.
+      - ../alpha_mentions:/app/alpha_lab:ro
     restart: unless-stopped
     # Sized for the LIVE VM = e2-highmem-2 (2 vCPU, 16 GB RAM — upgraded
     # 2026-07-05 from e2-standard-2/8GB). The corpus outgrew the old box:

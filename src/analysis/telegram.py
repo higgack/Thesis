@@ -60,6 +60,20 @@ def _text() -> str:
                 f"(평소 {r['base']}/28일) · 점수 {r['score']:.1f}")
     else:
         lines.append("아직 급증 대상 없음 (과거 데이터 적재가 끝나면 채워져)")
+    try:
+        from . import lab
+        d = lab.summary()
+        if d.get("connected") and d.get("total"):
+            best = d["board"][0] if d["board"] else None
+            done = sum(d["counts"].get(k, 0) for k in ("analyzed", "done"))
+            lines.append("")
+            lines.append(
+                f"<b>🧪 실험</b> {d['total']}개 (완료 {done})"
+                + (f" · 최고 {html.escape(d['metric']['name'], quote=False)} "
+                   f"{best['metric']:.4g} — {html.escape(best['name'], quote=False)}"
+                   if best else ""))
+    except Exception:
+        log.warning("alpha lab summary failed", exc_info=True)
     warns = [c for c in chk if c["status"] == "warn"]
     if warns:
         lines.append("")
