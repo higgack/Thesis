@@ -108,4 +108,10 @@ def register(app: Application) -> None:
     app.job_queue.run_repeating(_job, interval=_INTERVAL_SEC, first=180,
                                 name="alpha_signals",
                                 job_kwargs={"misfire_grace_time": None})
+    # Past-doc KG backfill (2026-12-16): its own daily budget, see module.
+    from . import kg_backfill
+    app.job_queue.run_repeating(kg_backfill.job,
+                                interval=kg_backfill.INTERVAL_SEC, first=240,
+                                name="alpha_kg_backfill",
+                                job_kwargs={"misfire_grace_time": None})
     log.info("🧪 alpha lab registered")

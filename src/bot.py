@@ -3347,7 +3347,8 @@ async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 _COST_PURPOSE_LABELS = {
     "ingest": "ingest 학습", "query": "query 답변",
     "wiki": "wiki 합성", "wiki_fix": "wiki 재통합",
-    "kg_extract": "KG 추출", "note_synth": "노트 합성",
+    "kg_extract": "KG 추출", "kg_backfill": "KG 과거 백필",
+    "note_synth": "노트 합성",
     "note_classify": "노트 분류", "notes": "노트 입력",
     "translate": "번역", "yt_transcribe": "유튜브 STT",
     "patent_keywords": "특허 키워드",

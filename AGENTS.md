@@ -920,7 +920,7 @@ Owner request: turn the dashboard's data into numbers to ANALYSE, kept on
 its own page ("분석용이라서 따로"). Method borrowed from Morgan Stanley's
 AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
 `~/stock` runs the experiments, this repo only produces their input.
-- **₩0, no LLM, read-only on kg.db/meta.db.** `signals.update()` folds new
+- **₩0, no LLM, read-only on kg.db/meta.db** (except the past-doc backfill below). `signals.update()` folds new
   KG edges into `data/alpha/signals.db` by `edges.id` (job `alpha_signals`,
   15 min, `asyncio.to_thread`, a lock stops overlap). Per run ≤100k edges in
   5k batches with a 0.2s pause — the first deploy backfills the whole graph
@@ -943,6 +943,22 @@ AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
   `data/alpha/mentions_daily.csv` (entities with ≥3 docs), `coverage.csv`,
   `checks.json`; downloadable at `/<token>/alpha/export/<name>` (fixed name
   list, basic-auth + token). Host path `~/Thesis/data/alpha/` for `~/stock`.
+- **Past-doc backfill (owner 2026-12-16 "백필해줘") — the ONE LLM cost here.**
+  meta.db starts 2026-05-06 but the KG went live 2026-06-24 (`live_start()`
+  = first edge's KST day); 45,575 docs in between were never extracted.
+  `analysis/kg_backfill.py` (job `alpha_kg_backfill`, 5 min, 60 docs/run,
+  concurrency 4) runs them through `kg_extract.extract(strict=True)` under
+  its OWN cost purpose `kg_backfill` and cap `KG_BACKFILL_DAILY_KRW`
+  (₩5,000/day, 0 = off; ≈₩0.5/doc → ~5 days). A doc is marked done
+  (`signals.db` `bf_done`) only after a successful call. These docs are
+  dated by ARRIVAL (`ingested_at`, KST), not by extraction — their edge `ts`
+  is the re-read day. `update()` SKIPS them (counted as `prelive_waiting`);
+  when nothing is left, `rebuild()` re-folds everything in date order into
+  a side file and swaps the tables in one transaction, so first_date and
+  new_links are right and the page never shows a half-filled May.
+  `coverage.csv` gains `basis=arrival` on those days (stock reads `flag`
+  only — empty flag still = normal day). Entity spelling there follows the
+  canon at extraction time — said in 검증 체크 「과거 문서 백필」.
 - Telegram parity: `/alpha` (owner only) = the same surge list + warnings.
 - Nav: `🧪 Alpha` sits right before `🌌 Universe` on every page (owner
   2026-12-15). Wiki pages bake the topbar in, so old pages get the link

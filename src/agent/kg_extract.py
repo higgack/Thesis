@@ -54,9 +54,12 @@ def _parse(out: str) -> list[dict]:
     return triples[:30]
 
 
-async def extract(title: str, text: str) -> list[dict]:
+async def extract(title: str, text: str, *, purpose: str = "kg_extract",
+                  strict: bool = False) -> list[dict]:
     """Return atomic triples for one document. Cheap (Flash-Lite, one
-    call). Empty on too-short input or failure."""
+    call). Empty on too-short input or failure — unless `strict`, where a
+    failed call raises so a caller that records "done" (the Alpha past-doc
+    backfill) can tell "no facts" from "never asked"."""
     body = (text or "").strip()
     if len(body) < 40:
         return []
@@ -64,8 +67,10 @@ async def extract(title: str, text: str) -> list[dict]:
     try:
         out = await gemini.complete(
             config.SUMMARY_MODEL, _SYSTEM, user,
-            max_tokens=2048, temperature=0.1, purpose="kg_extract")
+            max_tokens=2048, temperature=0.1, purpose=purpose)
     except Exception as e:
+        if strict:
+            raise
         log.warning("kg extract failed: %s", str(e)[:120])
         return []
     return _parse(out)
