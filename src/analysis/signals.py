@@ -299,6 +299,19 @@ _NOISE_RES = (
         r"^(?:[$₩€¥]\s*\d[\d.,]*\s*(?:k|m|b|bn|million|billion|trillion|조|억|만)?"
         r"|\d[\d.,]*\s*(?:조|억|만|천)?\s*(?:달러|원|엔|위안|유로|usd|krw|dollars?)"
         r"|\d[\d.,]*\s*(?:조|억|만|천))\s*$", re.I)),
+    # 2026-12-16: an amount written with Korean numerals ("수천억 엔",
+    # "수십조 원") carries no digit. Needs a magnitude AND a currency word,
+    # or two magnitudes, so a lone word like "수천" is not dropped. Two
+    # characters ending in 원 are places/names (수원), not amounts — VM 실측.
+    ("금액", re.compile(
+        r"^(?!.원$)(?:(?:수|몇)(?:십|백|천)?\s*(?:조|억|만)\s*(?:원|달러|엔|위안|유로|불)?"
+        r"|(?:수|몇|십|백|천)(?:십|백|천)?\s*(?:조|억|만)?\s*(?:원|달러|엔|위안|유로|불))$")),
+    # Chart jargon ("b 눌림"): a technical-analysis term, alone or after a
+    # one-letter label. A company name never has that shape.
+    ("기술용어", re.compile(
+        r"^(?:[A-Za-z]\s*)?(?:눌림목?|돌파|반등|이평선?|지지선?|저항선?|"
+        r"골든\s*크로스|데드\s*크로스|역배열|정배열|박스권|매물대|갭\s*상승|갭\s*하락)$",
+        re.I)),
     ("보고서", re.compile(r"보고서.*\d|\d.*보고서")),
     ("분류명", re.compile(r"/")),
 )
@@ -308,7 +321,7 @@ def noise_reason(name: str) -> str | None:
     """Why an Alpha surface drops this name, or None. Pure digits and the
     KG stop list stay with _kg.is_junk_entity."""
     n = (name or "").strip()
-    if not n or not re.search(r"\d|/", n):
+    if not n:
         return None
     for why, rx in _NOISE_RES:
         if rx.search(n) if why in ("보고서", "분류명") else rx.match(n):
