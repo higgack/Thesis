@@ -1992,7 +1992,7 @@ async def _await_interactive_idle(
 
 _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
-<b>【1. 대시보드】</b> Auth·다크19~07
+<b>【1. 대시보드】</b> Auth·다크19~07·⌨️명령창 Ctrl+K
 📊 Q&amp;A(질문별 ₩·차트) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/
 🕸 KG http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/kg/
 📚 Wiki http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/wiki/
@@ -2051,7 +2051,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 ℹ️ <b>기타</b>: /start · /help · 상세: /guide_lookup
 
-<b>【3. 핵심】</b> 자료→수집·요약·임베딩·Obsidian · 자연어→도구 자동 · 메모리 7턴
+<b>【3. 핵심】</b> 자료→수집·요약·임베딩·Obsidian · 자연어→도구 · 메모리 7턴
 
 <b>【4. 자연어 트리거】</b>
 🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)+가이던스+차트(누락 자동 보강·이상치 경고)
@@ -2070,7 +2070,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 <b>【8. Retry】</b> 자동1회→/failed(🔁3회후폐기) · in_flight→자동재개
 
-<b>【9. 문제해결】</b> 막힘→/queue_panic · CPU 과부하 5분↑→자동 재시작"""
+<b>【9. 문제해결】</b> 막힘→/queue_panic · CPU 과부하→자동 재시작"""
 
 
 # Detailed multi-section guide for the patent suite. Kept separate
@@ -2083,6 +2083,11 @@ _LOOKUP_GUIDE_TEXT = """<b>📘 전체 명령어 상세 가이드 (/guide_lookup
 여기는 각 명령어의 사용법 · 인자 · 동작 · 비용 · 팁까지 다 적음.
 파일 길이는 제한 없음 — Telegram 4000자 cap 에 걸리면 자동 분할
 전송됨.
+
+<b>⌨️ 대시보드 명령창</b>: 대시보드 어느 페이지에서나 왼쪽 아래 ⌨️ 버튼
+(또는 Ctrl/⌘+K) → 여기 명령어를 그대로 입력하면 텔레그램과 똑같이 실행되고
+결과가 창에 뜬다. ↑↓ 이전 명령 · Tab 자동완성 · [목록] 전체 명령어.
+💰 유료 명령은 표시, ⚠️ 데이터를 바꾸는 명령은 실행 전에 한 번 더 묻는다.
 
 ═══════════════════════════════════════
 <b>📋 1. 조회</b>
@@ -16132,6 +16137,19 @@ def main():
                 peak_lag = 0.0
                 last_dump = 0.0
     _fts_th.Thread(target=_loop_stall_dumper, daemon=True).start()
+    # Dashboard ⌨️ console parity: _DASH_COMMAND_HANDLERS only sees bot.py's
+    # own cmd_* functions, so commands registered by other modules
+    # (/links, /notes, /alpha …) answered "등록된 명령어가 아니에요" on the
+    # web. Fold in every CommandHandler the app actually has (2026-12-15).
+    try:
+        for _grp in app.handlers.values():
+            for _h in _grp:
+                if isinstance(_h, CommandHandler):
+                    for _c in _h.commands:
+                        _DASH_COMMAND_HANDLERS.setdefault(_c, _h.callback)
+    except Exception:
+        log.warning("dashboard command map: module commands not added",
+                    exc_info=True)
     log.info("bot starting")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 

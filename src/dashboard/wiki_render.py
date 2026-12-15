@@ -1094,6 +1094,7 @@ def _topbar(token: str, current: str = "") -> str:
         f'<a href="/{token}/kg/" class="nav-link">🕸 KG</a>'
         f'<a href="/{token}/notes/" class="nav-link">Note</a>'
         f'<a href="/{token}/links/" class="nav-link">🔖 Links</a>'
+        f'<a href="/{token}/alpha/" class="nav-link">🧪 Alpha</a>'
         f'<a href="/{token}/universe/" class="nav-link">🌌 Universe</a>'
         f'<a href="/{token}/commands/" class="nav-link">Commands</a>'
         '<a href="https://echodiary-eng.vercel.app/" class="nav-link" target="_blank" rel="noopener">Daily</a>'
@@ -1410,6 +1411,7 @@ def _render_index_page(topics_data: list[dict], token: str,
         f"<script>{_WIKI_STAR_JS}</script>"
         f"<script>{_INDEX_SCROLL_JS}</script>"
         + _wgt.live_reload_js("wiki") +
+        f"<script src='/{token}/console.js' defer></script>"
         "</body></html>"
     )
 
@@ -1499,6 +1501,23 @@ def _topic_filename(topic: str) -> str:
 # Shared sidebar for every topic page. Loaded synchronously right after
 # the empty <ul>, so the list exists before _SIDEBAR_SCROLL_JS runs.
 _NAV_JS = "_nav.js"
+# Bump when _write_nav_js's script changes, so an existing _nav.js is
+# rewritten even though the topic list did not move.
+_NAV_JS_REV = "/*nav-rev:3*/"
+
+
+_NAV_REV_OK = False  # checked once per process; idle ticks must stay cheap
+
+
+def _nav_js_current(target: Path) -> bool:
+    global _NAV_REV_OK
+    if not _NAV_REV_OK:
+        try:
+            _NAV_REV_OK = (target / _NAV_JS).read_text(
+                encoding="utf-8").startswith(_NAV_JS_REV)
+        except OSError:
+            _NAV_REV_OK = False
+    return _NAV_REV_OK
 
 
 def _write_nav_js(target: Path, all_topics: list[str], pid: int) -> None:
@@ -1506,17 +1525,36 @@ def _write_nav_js(target: Path, all_topics: list[str], pid: int) -> None:
         f'<li><a href="{_topic_filename(t)}">{html.escape(t)}</a></li>'
         for t in sorted(all_topics))
     js = (
+        _NAV_JS_REV +
         "(function(){var n=document.getElementById('wiki-nav');"
         "if(!n)return;n.innerHTML=" + json.dumps(items, ensure_ascii=False)
         + ";var f=location.pathname.split('/').pop();"
         "try{f=decodeURIComponent(f);}catch(e){}"
         "var a=n.getElementsByTagName('a');"
         "for(var i=0;i<a.length;i++){if(a[i].getAttribute('href')===f)"
-        "{a[i].className='active';break;}}})();\n")
+        "{a[i].className='active';break;}}})();\n"
+        # 🧪 Alpha link for pages rendered before _topbar had it (owner
+        # 2026-12-15). Adding it to _topbar alone would need a
+        # _TPL_VERSION bump = re-rendering ~2,400 pages (see AGENTS.md
+        # 「Dashboard full rebuild rests between chunks」); pages pick the
+        # link up from _topbar as they re-render, this covers the rest.
+        "(function(){if(document.querySelector('.wiki-topbar a[href$=\"/alpha/\"]'))"
+        "return;var u=document.querySelector('.wiki-topbar a[href$=\"/universe/\"]');"
+        "if(!u)return;var a=document.createElement('a');a.className='nav-link';"
+        "a.href=u.getAttribute('href').replace(/universe\\/$/,'alpha/');"
+        "a.textContent='\\ud83e\\uddea Alpha';u.parentNode.insertBefore(a,u);})();\n"
+        # ⌨️ command console (console_render.py) for every wiki page,
+        # without baking a tag into ~2,400 pages.
+        "(function(){if(window.dashConsole)return;"
+        "var t=location.pathname.split('/').filter(Boolean)[0];if(!t)return;"
+        "var s=document.createElement('script');s.src='/'+t+'/console.js';"
+        "s.defer=true;document.body.appendChild(s);})();\n")
     fname = target / _NAV_JS
     tmp = target / f"{_NAV_JS}.{pid}.tmp"
     tmp.write_text(js, encoding="utf-8")
     os.replace(tmp, fname)
+    global _NAV_REV_OK
+    _NAV_REV_OK = True
 
 
 def _mentions_any(md_file: Path, names: set[str]) -> bool:
@@ -1633,7 +1671,8 @@ def render_wiki(token: str) -> int:
     topics_changed = full or bool(changed_names)
     pid = os.getpid()
 
-    if topics_changed or not (target / _NAV_JS).exists():
+    if (topics_changed or not (target / _NAV_JS).exists()
+            or not _nav_js_current(target)):
         try:
             _write_nav_js(target, all_topics, pid)
         except Exception:

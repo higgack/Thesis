@@ -544,6 +544,7 @@ g.sel .lk.hot{opacity:.95}
   <a class="nav" href="/%(tok)s/kg/">🕸 KG</a>
   <a class="nav" href="/%(tok)s/notes/">📒 Note</a>
   <a class="nav" href="/%(tok)s/links/">🔖 Links</a>
+  <a class="nav" href="/%(tok)s/alpha/">🧪 Alpha</a>
   <a class="nav" href="/%(tok)s/commands/">📋 Commands</a>
   <a class="nav" href="https://echodiary-eng.vercel.app/" target="_blank" rel="noopener">📅 Daily</a>
   <a class="nav" href="https://www.teumjournal.com/" target="_blank" rel="noopener">📰 Teum</a>
@@ -807,6 +808,7 @@ addEventListener('resize',()=>{W=stage.clientWidth;H=stage.clientHeight;
      .force('y',d3.forceY(H/2).strength(.04));sim.alpha(.2).restart();});
 </script>
 %(reload_js)s
+<script src="/%(tok)s/console.js" defer></script>
 </body></html>""" % {
         "C_NODE": _C_NODE, "C_ACCENT": _C_ACCENT, "tok": tok,
         "n_topics": f"{n_topics:,}", "n_links": f"{n_links:,}",

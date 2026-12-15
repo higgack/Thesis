@@ -1620,8 +1620,8 @@ def _render_index(rows: list[dict], stats: dict, token: str = "") -> str:
         f"<a href='/{token}/wiki/' class='nav-shortcut'>📚 Wiki</a> "
         f"<a href='/{token}/notes/' class='nav-shortcut'>📒 Note</a> "
         f"<a href='/{token}/links/' class='nav-shortcut'>🔖 Links</a> "
-        f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
         f"<a href='/{token}/alpha/' class='nav-shortcut'>🧪 Alpha</a> "
+        f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
         f"<a href='/{token}/commands/' class='nav-shortcut'>📋 Commands</a> "
         "<a href='https://echodiary-eng.vercel.app/' class='nav-shortcut' "
         "target='_blank' rel='noopener'>📅 Daily</a> "
@@ -1807,6 +1807,7 @@ def _render_index(rows: list[dict], stats: dict, token: str = "") -> str:
     parts.append(f"<script>{_LINKIFY_JS}</script>")
     parts.append(f"<script>{_widgets.ALARM_JS}</script>")
     parts.append(_widgets.live_reload_js("qna"))
+    parts.append(f"<script src='/{token}/console.js' defer></script>")
     parts.append("</div></body></html>")
     return "\n".join(parts)
 
@@ -1913,6 +1914,7 @@ def _render_detail(item: dict, token_dir: str) -> str:
         f"<script>{_LINKIFY_JS}</script>",
         f"<script>{_memo_js}</script>",
         f"<script>{_widgets.ALARM_JS}</script>",
+        f"<script src='/{token_dir}/console.js' defer></script>",
         "</body></html>",
     ])
 
@@ -2184,8 +2186,8 @@ def _render_commands_page(token: str, lookup_guide: str,
         f"<a href='/{token}/wiki/' class='nav-shortcut'>📚 Wiki</a> "
         f"<a href='/{token}/notes/' class='nav-shortcut'>📒 Note</a> "
         f"<a href='/{token}/links/' class='nav-shortcut'>🔖 Links</a> "
-        f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
         f"<a href='/{token}/alpha/' class='nav-shortcut'>🧪 Alpha</a> "
+        f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
         "<a href='https://echodiary-eng.vercel.app/' class='nav-shortcut' "
         "target='_blank' rel='noopener'>📅 Daily</a> "
         "<a href='https://www.teumjournal.com/' class='nav-shortcut' "
@@ -2278,6 +2280,7 @@ def _render_commands_page(token: str, lookup_guide: str,
         f"<div class='footer'>생성: {gen_at} · "
         f"{total_cmds}개 명령어</div>"
     )
+    parts.append(f"<script src='/{token}/console.js' defer></script>")
     parts.append("</div></body></html>")
     return "\n".join(parts)
 
@@ -2632,6 +2635,17 @@ def regenerate() -> None:
                 guide = getattr(bot_mod, "_LOOKUP_GUIDE_TEXT", "")
                 paid = getattr(bot_mod, "_DASH_PAID_COMMANDS", frozenset())
                 mutation = getattr(bot_mod, "_DASH_MUTATION_COMMANDS", frozenset())
+                # ⌨️ console.js — the command window every page loads.
+                try:
+                    from .console_render import render_console
+                    handlers = getattr(bot_mod, "_DASH_COMMAND_HANDLERS", {}) or {}
+                    if render_console(token, {
+                            n: {"p": int(n in paid), "m": int(n in mutation)}
+                            for n in handlers}):
+                        log.info("dashboard: wrote console.js (%d commands)",
+                                 len(handlers))
+                except Exception:
+                    log.exception("dashboard console.js failed (non-fatal)")
                 guide_texts = {}
                 for attr, key in (
                     ("_PATENTS_GUIDE_TEXT", "patents_guide"),

@@ -255,7 +255,7 @@ def _page(token: str) -> str:
         f"<a class='nav' href='/{t}/{p}'>{label}</a>" for p, label in (
             ("", "🧠 Archive"), ("kg/", "🕸 KG"), ("wiki/", "📚 Wiki"),
             ("notes/", "📒 Note"), ("links/", "🔖 Links"),
-            ("universe/", "🌌 Universe")))
+            ("universe/", "🌌 Universe"), ("commands/", "📋 Commands")))
 
     # 신규 = first seen inside the 35-day sparkline window.
     new_cut = (S._date.fromisoformat(today)
@@ -337,7 +337,8 @@ def _page(token: str) -> str:
         "coverage의 flag가 gap/low인 날은 결측 처리 · <code>docs - late_docs</code>를 "
         "신호로.</p></section>"
         f"<div class='legend'>생성 {datetime.now(S.KST).strftime('%Y-%m-%d %H:%M')} "
-        "KST</div></div></body></html>")
+        f"KST</div></div><script src='/{t}/console.js' defer></script>"
+        "</body></html>")
 
 
 def _signature(token: str) -> str:

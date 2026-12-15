@@ -1077,6 +1077,7 @@ def _render_index(token: str, notes: list[dict],
         f"<a class='nav' href='/{_esc(token)}/kg/'>🕸 KG</a> "
         f"<a class='nav' href='/{_esc(token)}/wiki/'>📚 Wiki</a> "
         f"<a class='nav' href='/{_esc(token)}/links/'>🔖 Links</a> "
+        f"<a class='nav' href='/{_esc(token)}/alpha/'>🧪 Alpha</a> "
         f"<a class='nav' href='/{_esc(token)}/universe/'>🌌 Universe</a> "
         f"<a class='nav' href='/{_esc(token)}/commands/'>📋 Commands</a> "
         "<a class='nav' href='https://echodiary-eng.vercel.app/' "
@@ -1145,6 +1146,7 @@ def _render_index(token: str, notes: list[dict],
         "<div class='footer'>대시보드는 읽기 전용 · 🗑 = 노트 삭제</div>",
         f"<script>{_INDEX_JS}</script>",
         _widgets.live_reload_js("notes"),
+        f"<script src='/{_esc(token)}/console.js' defer></script>",
         "</div></body></html>",
     ])
 
@@ -1198,6 +1200,7 @@ def _render_note(token: str, note: dict) -> str:
         "</main>",
         f"<script>{_NOTE_JS}</script>",
         f"<script>{_widgets.ALARM_JS}</script>",
+        f"<script src='/{_esc(token)}/console.js' defer></script>",
         "</body></html>",
     ])
 

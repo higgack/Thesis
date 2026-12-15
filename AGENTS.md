@@ -896,6 +896,24 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   to its channel. A notes-failure auto-stash existed briefly and was
   removed the same day (owner: it doesn't fit the channel's purpose).
 
+## ⌨️ Dashboard command console (`src/dashboard/console_render.py`, 2026-12-15)
+
+Owner request: run /commands from the dashboard in a window. Every page
+loads one shared `<token>/console.js` (wiki pages via `_nav.js`, so no
+`_TPL_VERSION` rebuild): ⌨️ button bottom-left / Ctrl+K. It reuses the
+archive search box's bridge — POST `/ask` → `dash_queries.db` → bot
+`_dash_query_worker` → `_run_dashboard_command` — so nothing new on the
+server and the same token check + flood cap apply.
+- `_DASH_COMMAND_HANDLERS` is bot.py's `cmd_*` PLUS every `CommandHandler`
+  the app registered (folded in just before `run_polling`), so module
+  commands (/links, /notes, /alpha) run too.
+- `_DASH_MUTATION_COMMANDS` → `confirm()` before sending; `_DASH_PAID_COMMANDS`
+  → 💰 tag. Still not a security boundary (see the note above those sets).
+- console.js is pure ASCII (`_ascii_js`): the stdlib server sends .js
+  without a charset to non-gzip clients and Korean came out garbled.
+- Its colours are the shared tokens re-scoped to `#dash-console` (regex in
+  `_scoped_tokens`, so preflight §7 doesn't count it as a new palette).
+
 ## 🧪 Alpha Lab (`src/analysis/`, `src/dashboard/alpha_render.py`, 2026-12-14)
 
 Owner request: turn the dashboard's data into numbers to ANALYSE, kept on
@@ -926,6 +944,10 @@ AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
   `checks.json`; downloadable at `/<token>/alpha/export/<name>` (fixed name
   list, basic-auth + token). Host path `~/Thesis/data/alpha/` for `~/stock`.
 - Telegram parity: `/alpha` (owner only) = the same surge list + warnings.
+- Nav: `🧪 Alpha` sits right before `🌌 Universe` on every page (owner
+  2026-12-15). Wiki pages bake the topbar in, so old pages get the link
+  from the shared `_nav.js` (`_NAV_JS_REV`; bump it when that script
+  changes) instead of a `_TPL_VERSION` bump that re-renders ~2,400 pages.
 - **Experiment RESULTS show here only** (owner 2026-12-15: stock's own
   AlphaLab dashboard is for other work). The campaign runs with workspace
   `~/alpha_mentions` (host, OUTSIDE the repo — AlphaLab's agent has a shell),

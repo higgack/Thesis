@@ -455,7 +455,7 @@ def _page(token: str) -> str:
     nav = " ".join(
         f"<a class='nav' href='/{t}/{p}'>{label}</a>" for p, label in (
             ("", "🧠 Archive"), ("kg/", "🕸 KG"), ("wiki/", "📚 Wiki"),
-            ("notes/", "📒 Note"), ("universe/", "🌌 Universe"),
+            ("notes/", "📒 Note"), ("alpha/", "🧪 Alpha"), ("universe/", "🌌 Universe"),
             ("commands/", "📋 Commands")))
     kinds = "".join(
         f"<button class='fbtn' data-v='{k}'>{_esc(v)}</button>"
@@ -495,7 +495,8 @@ def _page(token: str) -> str:
         "<div class='count' id='cnt'></div><div id='list'></div>"
         "<button class='more' id='more' style='display:none'>더 보기</button>"
         "<div id='bulk'></div>"
-        f"</div><script>{js}</script></body></html>"
+        f"</div><script>{js}</script>"
+        f"<script src='/{t}/console.js' defer></script></body></html>"
     )
 
 
