@@ -39,6 +39,7 @@ import csv
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -283,13 +284,138 @@ def _today() -> str:
     return datetime.now(KST).date().isoformat()
 
 
+# Alpha-only noise (2026-12-15, user: "실제 주식과 관계가 없거나 알아보기 어려운
+# 종류의 키워드는 앞으로 제외"). The KG keeps these nodes — only the Alpha
+# surfaces (언급 급증 · 처음 등장 · mentions_daily.csv · Telegram Top 10) drop
+# them, by SHAPE, not by a name list: a list never catches next week's date.
+_NOISE_RES = (
+    ("날짜", re.compile(
+        r"^(\d{4}\s*년\s*)?(\d{1,2}\s*월\s*)?(\d{1,2}\s*일)?$"
+        r"|^\d{4}[-./]\d{1,2}([-./]\d{1,2})?$"
+        r"|^(\d{4}\s*년?\s*)?[1-4]\s*분기$|^[1-4]Q\s*\d{2,4}$", re.I)),
+    # Needs a currency sign, a currency word or a Korean magnitude — so a
+    # company like "3M" is not an amount.
+    ("금액", re.compile(
+        r"^(?:[$₩€¥]\s*\d[\d.,]*\s*(?:k|m|b|bn|million|billion|trillion|조|억|만)?"
+        r"|\d[\d.,]*\s*(?:조|억|만|천)?\s*(?:달러|원|엔|위안|유로|usd|krw|dollars?)"
+        r"|\d[\d.,]*\s*(?:조|억|만|천))\s*$", re.I)),
+    ("보고서", re.compile(r"보고서.*\d|\d.*보고서")),
+    ("분류명", re.compile(r"/")),
+)
+
+
+def noise_reason(name: str) -> str | None:
+    """Why an Alpha surface drops this name, or None. Pure digits and the
+    KG stop list stay with _kg.is_junk_entity."""
+    n = (name or "").strip()
+    if not n or not re.search(r"\d|/", n):
+        return None
+    for why, rx in _NOISE_RES:
+        if rx.search(n) if why in ("보고서", "분류명") else rx.match(n):
+            return why
+    return None
+
+
 def _junk(name: str) -> bool:
-    return _kg.is_junk_entity(name)
+    return _kg.is_junk_entity(name) or noise_reason(name) is not None
 
 
-def surges(limit: int = 20, today: str | None = None) -> list[dict]:
+# Cross-script duplicates (2026-12-15, user: "Nscale, 엔스케일처럼 한글과
+# 영문으로 똑같은건 둘중에 더 높은 순위 하나만"). The KG's curated alias list
+# (kg._ENTITY_ALIASES) only knows pairs someone added; new names like
+# Nscale/엔스케일 arrive as two keys. Display-only merge, three conditions:
+# one name has Hangul and the other none, the consonant skeletons match
+# (엔스케일 → NSKL = Nscale), and the 35-day daily series move together.
+_L0 = "KKNTTLMPPSS JJJKTPH"            # 19 initial consonants
+_T0 = " KKKNNNTLLLLLLLLMPPTTNTTKTPH"   # 28 finals (index 0 = none)
+_LAT = (("ch", "J"), ("sh", "S"), ("ph", "P"), ("th", "T"), ("ck", "K"))
+_LAT1 = {**dict.fromkeys("bpfv", "P"), **dict.fromkeys("ckqg", "K"),
+         **dict.fromkeys("dt", "T"), **dict.fromkeys("lr", "L"),
+         **dict.fromkeys("sz", "S"), "x": "KS", "m": "M", "n": "N",
+         "j": "J", "h": "H"}
+
+
+def _has_hangul(s: str) -> bool:
+    return any("\uac00" <= ch <= "\ud7a3" for ch in s)
+
+
+def _skeleton(name: str) -> str:
+    out = []
+    low = (name or "").lower()
+    for a, b in _LAT:
+        low = low.replace(a, b)
+    for ch in low:
+        if "\uac00" <= ch <= "\ud7a3":
+            code = ord(ch) - 0xAC00
+            out.append(_L0[code // 588].strip())
+            out.append(_T0[code % 28].strip())
+        elif ch.isdigit() or ch in "JSPTK":
+            out.append(ch)
+        else:
+            out.append(_LAT1.get(ch, ""))
+    sk = "".join(out)
+    return re.sub(r"(.)\1+", r"\1", sk)
+
+
+def _corr(a: list[int], b: list[int]) -> float:
+    n = min(len(a), len(b))
+    if n < 3:
+        return 0.0
+    a, b = a[-n:], b[-n:]
+    ma, mb = sum(a) / n, sum(b) / n
+    va = sum((x - ma) ** 2 for x in a)
+    vb = sum((y - mb) ** 2 for y in b)
+    if not va or not vb:
+        return 0.0
+    return sum((x - ma) * (y - mb) for x, y in zip(a, b)) / (va * vb) ** 0.5
+
+
+def same_across_scripts(n1: str, n2: str, s1: list[int], s2: list[int]) -> bool:
+    if _has_hangul(n1) == _has_hangul(n2):
+        return False
+    k1, k2 = _skeleton(n1), _skeleton(n2)
+    if min(len(k1), len(k2)) < 3:
+        return False
+    from difflib import SequenceMatcher
+    return (SequenceMatcher(None, k1, k2).ratio() >= 0.8
+            and _corr(s1, s2) >= 0.5)
+
+
+def _dedupe_scripts(rows: list[dict], today: str,
+                    dropped: list | None) -> list[dict]:
+    """Keep the higher-ranked of each cross-script pair (rows are ranked)."""
+    ser = series([r["key"] for r in rows], 35, today)
+    kept: list[dict] = []
+    for r in rows:
+        twin = next((k for k in kept if same_across_scripts(
+            k["name"], r["name"], ser.get(k["key"], []),
+            ser.get(r["key"], []))), None)
+        if twin is None:
+            kept.append(r)
+        elif dropped is not None:
+            dropped.append((r["name"], f"한/영 중복 → {twin['name']}"))
+    return kept
+
+
+def _drop_noise(rows, dropped: list | None) -> list:
+    out = []
+    for r in rows:
+        if _kg.is_junk_entity(r["name"]):
+            continue
+        why = noise_reason(r["name"])
+        if why:
+            if dropped is not None:
+                dropped.append((r["name"], why))
+            continue
+        out.append(r)
+    return out
+
+
+def surges(limit: int = 20, today: str | None = None,
+           dropped: list | None = None) -> list[dict]:
     """언급 급증: docs in the last SURGE_RECENT days (late docs excluded)
-    against the SURGE_BASE days before. score = recent / (base·r/b + 1)."""
+    against the SURGE_BASE days before. score = recent / (base·r/b + 1).
+    `dropped` (optional) collects (name, reason) for what was filtered out."""
     if not DB.exists():
         return []
     today = today or _today()
@@ -309,9 +435,7 @@ def surges(limit: int = 20, today: str | None = None) -> list[dict]:
             (d_recent, d_recent, d_recent, d_base, today,
              SURGE_MIN_RECENT)).fetchall()
     out = []
-    for r in rows:
-        if _junk(r["name"]):
-            continue
+    for r in _drop_noise(rows, dropped):
         score = r["r"] / (r["b"] * scale + 1)
         if score < SURGE_MIN_SCORE:
             continue
@@ -319,11 +443,11 @@ def surges(limit: int = 20, today: str | None = None) -> list[dict]:
                     "base": r["b"], "new_links": r["nl"],
                     "first_date": r["first_date"], "score": round(score, 2)})
     out.sort(key=lambda x: (-x["score"], -x["recent"]))
-    return out[:limit]
+    return _dedupe_scripts(out[:limit * 2], today, dropped)[:limit]
 
 
 def newcomers(limit: int = 20, days: int = 7,
-              today: str | None = None) -> list[dict]:
+              today: str | None = None, dropped: list | None = None) -> list[dict]:
     """처음 등장: entities first seen in the last `days`, most-cited first."""
     if not DB.exists():
         return []
@@ -334,7 +458,8 @@ def newcomers(limit: int = 20, days: int = 7,
             "SELECT key, name, first_date, docs FROM ent WHERE first_date >= ?"
             " AND docs >= 2 ORDER BY docs DESC, first_date DESC LIMIT ?",
             (since, limit * 3)).fetchall()
-    return [dict(r) for r in rows if not _junk(r["name"])][:limit]
+    out = [dict(r) for r in _drop_noise(rows, dropped)]
+    return _dedupe_scripts(out[:limit * 2], today, dropped)[:limit]
 
 
 def series(keys: list[str], days: int = 35,

@@ -227,14 +227,33 @@ def _spark_float(vals: list, maximize: bool, w: int = 120, h: int = 26) -> str:
             f"<path d='M{pts}'/></svg>")
 
 
+def _dropped_html(dropped: list) -> str:
+    """What the Alpha filters took out of this table, and why (2026-12-15)."""
+    if not dropped:
+        return ""
+    by: dict[str, list[str]] = {}
+    for name, why in dropped:
+        kind = "한/영 중복" if why.startswith("한/영 중복") else why
+        by.setdefault(kind, []).append(
+            f"{name} → {why.split('→', 1)[1].strip()}" if kind == "한/영 중복"
+            else name)
+    parts = [f"{k} {len(v)}개({', '.join(v[:4])}{' …' if len(v) > 4 else ''})"
+             for k, v in by.items()]
+    return ("<p class='help'>제외: " + _esc(" · ".join(parts))
+            + " — 날짜·금액·보고서·분류명은 종목이 아니라 빼고, 한글·영문으로 "
+            "같은 대상은 순위가 높은 쪽만 남김.</p>")
+
+
 def _page(token: str) -> str:
     from ..analysis import signals as S
     t = _esc(token)
     today = S._today()
     cov = S.coverage(90, today)
     chk = S.checks(today, cov)
-    sur = S.surges(20, today)
-    new = S.newcomers(15, 7, today)
+    drop_sur: list = []
+    drop_new: list = []
+    sur = S.surges(20, today, dropped=drop_sur)
+    new = S.newcomers(15, 7, today, dropped=drop_new)
     ser = S.series([r["key"] for r in sur], 35, today)
     st: dict = {}
     n_ent = 0
@@ -310,10 +329,10 @@ def _page(token: str) -> str:
         "<p class='help'>최근 7일 동안 언급한 문서 수를 직전 28일 평소 수준과 비교. "
         "점수 = 최근 7일 ÷ (평소 7일치 + 1), 1.5 이상만. 늦게 읽은 옛 문서는 빼고 셈. "
         "새 연결 = 처음 보는 상대와 엮인 횟수.</p>"
-        f"{surge_html}</section>"
+        f"{surge_html}{_dropped_html(drop_sur)}</section>"
         "<section><h2>🌱 처음 등장 (최근 7일)</h2>"
         "<p class='help'>KG에 처음 나타난 이름 중 문서 2건 이상.</p>"
-        f"{new_html}</section>"
+        f"{new_html}{_dropped_html(drop_new)}</section>"
         "<section><h2>🛡 검증 체크</h2>"
         "<p class='help'>분석 전에 \"미래를 몰래 보지 않았나, 빠진 날을 0으로 "
         "착각하지 않았나\"를 데이터로 확인한 결과.</p>"
