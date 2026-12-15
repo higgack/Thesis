@@ -148,6 +148,11 @@ _WIKI_DELETE_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/wiki/(.+)/delete/?$")
 # Live-update signal: GET /<token>/version → per-section content counts so
 # an open page auto-refreshes ONLY when something new actually arrived.
 _VERSION_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/version/?$")
+# 🧪 Alpha Lab exports (data/alpha/, written by src/analysis/signals.py).
+# A fixed name list, never a path from the URL.
+_ALPHA_EXPORT_RE = re.compile(
+    r"^/([A-Za-z0-9_\-]+)/alpha/export/"
+    r"(mentions_daily\.csv|coverage\.csv|checks\.json)$")
 # Browser-extension one-click ingest: POST /<token>/ingest {url,target}
 # (target = rag|note). Status poll: GET /<token>/ingest/<id>.
 _INGEST_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ingest/?$")
@@ -279,6 +284,10 @@ class Handler(SimpleHTTPRequestHandler):
                 minc=(qs.get("minc") or [""])[0],
             )
             return
+        mae = _ALPHA_EXPORT_RE.match(parsed.path)
+        if mae:
+            self._handle_alpha_export(mae.group(1), mae.group(2))
+            return
         mla = _LINKS_API_RE.match(parsed.path)
         if mla:
             self._handle_links_api(mla.group(1), parse_qs(parsed.query))
@@ -304,6 +313,32 @@ class Handler(SimpleHTTPRequestHandler):
         if self._try_gzip_html(parsed.path):
             return
         super().do_GET()
+
+    def _handle_alpha_export(self, token: str, name: str):
+        """Download one of the Alpha Lab export files (CSV/JSON)."""
+        if not _TOKEN or not _eq(token, _TOKEN):
+            self.send_error(403, "forbidden")
+            return
+        path = _DATA_DIR / "alpha" / name
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            self.send_error(404, "아직 생성 전 (과거 데이터 적재 중)")
+            return
+        ctype = ("text/csv; charset=utf-8" if name.endswith(".csv")
+                 else "application/json; charset=utf-8")
+        use_gz = "gzip" in (self.headers.get("Accept-Encoding") or "")
+        body = gzip.compress(raw, 6) if use_gz else raw
+        self.send_response(200)
+        self.send_header("content-type", ctype)
+        self.send_header("Content-Disposition",
+                         f'attachment; filename="{name}"')
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _try_gzip_html(self, url_path: str) -> bool:
         """Serve .html gzipped when the client accepts it. The pages are

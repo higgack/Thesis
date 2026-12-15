@@ -1999,6 +1999,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 📒 학습 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/notes/
 🔖 링크 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/links/
 🌌 유니버스 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/universe/
+🧪 알파랩(/alpha) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/alpha/
 
 <b>【2. 명령어】</b>
 
@@ -2050,7 +2051,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 ℹ️ <b>기타</b>: /start · /help · 상세: /guide_lookup
 
-<b>【3. 핵심】</b> 자료→자동 수집·요약·임베딩·Obsidian · 자연어→에이전트 도구 자동 · 메모리 7턴(/reset) · 답변 끝 (자료 시점: YYYY.MM)
+<b>【3. 핵심】</b> 자료→수집·요약·임베딩·Obsidian · 자연어→도구 자동 · 메모리 7턴
 
 <b>【4. 자연어 트리거】</b>
 🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)+가이던스+차트(누락 자동 보강·이상치 경고)
@@ -2069,7 +2070,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 <b>【8. Retry】</b> 자동1회→/failed(🔁3회후폐기) · in_flight→자동재개
 
-<b>【9. 문제해결】</b> 본문비어→차단 · 막힘→/queue_panic · /reset · CPU 과부하 5분+→자동 재시작"""
+<b>【9. 문제해결】</b> 막힘→/queue_panic · CPU 과부하 5분↑→자동 재시작"""
 
 
 # Detailed multi-section guide for the patent suite. Kept separate
@@ -2656,6 +2657,16 @@ WIKI_ENABLED=0(Chroma/meta.db 안 건드려 끄면 기존 RAG 그대로) · 상�
 • 대시보드 🔖 Links: 내 카테고리별 보기·검색·출처/종류 필터·★·제목/카테고리/
   메모 수정·🗑(보관함에서만 삭제,
   학습노트·RAG는 그대로)
+
+<b>🧪 16. 알파랩 (분석 전용·₩0)</b>
+KG에 쌓인 관계를 <b>날짜별 숫자</b>로 바꿔 분석하는 곳. LLM 호출 없음.
+• <b>/alpha</b> 언급 급증 Top 10(최근 7일 vs 직전 28일) + 경고가 있는 검증 체크
+• 대시보드 🧪 Alpha: 급증 Top 20(35일 추이)·처음 등장·검증 체크·90일 수집
+  커버리지·stock 연결용 CSV 내려받기
+• 날짜 = KG가 기록한 날(내가 알게 된 날). 수집 2일 뒤에 읽은 옛 문서는 급증
+  점수에서 뺀다. 수집 공백·추출 부족일은 0이 아니라 결측.
+• 15분마다 집계. 처음 배포 뒤 과거 데이터를 몇 시간에 걸쳐 나눠 적재하고,
+  적재가 끝나야 CSV가 생긴다.
 """
 
 
@@ -15530,6 +15541,12 @@ def main():
         _links_tg.register(app)
     except Exception:
         log.exception("link-archive handler registration failed (non-fatal)")
+    # 🧪 Alpha Lab: /alpha + the signal aggregation job (₩0, no LLM).
+    try:
+        from .analysis import telegram as _alpha_tg
+        _alpha_tg.register(app)
+    except Exception:
+        log.exception("alpha-lab handler registration failed (non-fatal)")
     app.add_handler(CommandHandler("queue", cmd_queue))
     app.add_handler(CommandHandler("audit", cmd_audit))
     app.add_handler(CommandHandler("blocked_hosts", cmd_blocked_hosts))

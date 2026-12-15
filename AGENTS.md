@@ -896,6 +896,37 @@ Owner request: keep ORIGINAL links findable, incl. ones never learned.
   to its channel. A notes-failure auto-stash existed briefly and was
   removed the same day (owner: it doesn't fit the channel's purpose).
 
+## 🧪 Alpha Lab (`src/analysis/`, `src/dashboard/alpha_render.py`, 2026-12-14)
+
+Owner request: turn the dashboard's data into numbers to ANALYSE, kept on
+its own page ("분석용이라서 따로"). Method borrowed from Morgan Stanley's
+AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
+`~/stock` runs the experiments, this repo only produces their input.
+- **₩0, no LLM, read-only on kg.db/meta.db.** `signals.update()` folds new
+  KG edges into `data/alpha/signals.db` by `edges.id` (job `alpha_signals`,
+  15 min, `asyncio.to_thread`, a lock stops overlap). Per run ≤100k edges in
+  5k batches with a 0.2s pause — the first deploy backfills the whole graph
+  over a few hours on purpose (GIL, see 「씹힘」). Don't raise the cap
+  without watching loop stalls.
+- Correct only because the boot sweeps UPDATE edges in place (ids stable)
+  and `ts` = insert time (dates advance with id). A KG change that
+  re-INSERTs old edges, or back-dates `ts`, double-counts — reset
+  `state.last_edge_id` (delete signals.db) if that ever happens.
+- Entities keyed by `kg._canon_key` (same key as the merge sweep); the
+  stop list is applied at READ time. `docs` = distinct documents per day,
+  not edges.
+- **Point-in-time rules (the「Critic」):** date = the KST day the KG recorded
+  it (when we knew it), never a publish date → t's numbers trade from t+1.
+  Docs extracted >2 days after ingest = `late_docs`, excluded from the surge
+  score. Days with no docs (`gap`) or KG < 50% of ingested (`low`, budget
+  cap / downtime) are MISSING, not quiet. Shown on the page as 검증 체크 and
+  written to `checks.json`. Don't drop these to make a chart look smoother.
+- Exports (only after the backfill is caught up, ≤ hourly):
+  `data/alpha/mentions_daily.csv` (entities with ≥3 docs), `coverage.csv`,
+  `checks.json`; downloadable at `/<token>/alpha/export/<name>` (fixed name
+  list, basic-auth + token). Host path `~/Thesis/data/alpha/` for `~/stock`.
+- Telegram parity: `/alpha` (owner only) = the same surge list + warnings.
+
 ## Study notes (`src/notes/`, 체화 channel)
 
 Separate subsystem from the main RAG archive/wiki — own vault
