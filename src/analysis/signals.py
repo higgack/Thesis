@@ -358,6 +358,22 @@ def series(keys: list[str], days: int = 35,
     return out
 
 
+def history_days(today: str | None = None, minimum: int = 90) -> int:
+    """Days from the KG's first day (day_docs) through today, at least
+    `minimum`. export() writes coverage.csv over this whole span: the stock
+    side treats a date missing from coverage.csv as MISSING, so a 90-day
+    file silently threw away every older day of mentions_daily.csv
+    (which is written over the whole history) — 2026-12-15."""
+    t = _date.fromisoformat(today or _today())
+    first = ""
+    if DB.exists():
+        with _rconn() as c:
+            first = c.execute("SELECT MIN(date) FROM day_docs").fetchone()[0] or ""
+    if not first:
+        return minimum
+    return max(minimum, (t - _date.fromisoformat(first)).days + 1)
+
+
 def coverage(days: int = 90, today: str | None = None) -> list[dict]:
     """Per KST day: docs ingested (meta.db) vs docs the KG extracted
     from. A day with KG/ingested below LOW_COVERAGE is truncated, one
@@ -469,8 +485,8 @@ def export() -> dict:
     """Write the CSV/JSON files the stock side reads. Blocking."""
     DIR.mkdir(parents=True, exist_ok=True)
     today = _today()
-    cov = coverage(90, today)
-    chk = checks(today, cov)
+    cov = coverage(history_days(today), today)   # whole history → CSV
+    chk = checks(today, cov[-90:])               # checks speak of 최근 90일
     n = 0
     if DB.exists():
         tmp = DIR / f"mentions_daily.csv.{os.getpid()}.tmp"
