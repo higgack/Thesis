@@ -15856,6 +15856,7 @@ def main():
             interval=60,
             first=15,
             name="heartbeat",
+            job_kwargs=_RUN_LATE,
         )
         # Every 10 min: stuck-ingest tripwire. 2026-07-08: brain ingest
         # went silent for 9h — slots held by ingests whose ⏳ bubbles
