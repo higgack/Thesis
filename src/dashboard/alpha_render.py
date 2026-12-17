@@ -169,6 +169,11 @@ def _fmt(v) -> str:
     return f"{v:,.4f}".rstrip("0").rstrip(".") if abs(v) < 1000 else f"{v:,.0f}"
 
 
+# One pointer, no copy — two copies of the strategy notes would drift.
+_STRAT_NOTE = ("전략·묶음 설명: stock 레포 "
+               "<code>research/alpha_lab/STRATEGIES.md</code>")
+
+
 def _lab_html() -> str:
     """🧪 실험 결과 — never lets odd runner data stop the whole page."""
     try:
@@ -190,7 +195,8 @@ def _lab_html_body() -> str:
     head = ("<section><h2>🧪 실험 결과 (stock 알파랩)</h2>"
             "<p class='help'>stock 쪽 알파랩이 아래 언급 신호로 돌린 실험. "
             "이 캠페인 결과는 여기에만 보여. 진짜 결과표는 📝 마일스톤 리포트 — "
-            "데이터가 28일 늘 때 번호가 오르고, 그 전엔 같은 번호를 매일 덮어써.</p>")
+            "데이터가 28일 늘 때 번호가 오르고, 그 전엔 같은 번호를 매일 덮어써. "
+            f"{_STRAT_NOTE}</p>")
     if not d.get("connected"):
         return (head + f"<div class='empty'>{_esc(d.get('reason', ''))} — stock 쪽 "
                 "알파랩을 <code>--workspace ~/alpha_mentions</code> 로 돌리면 "
@@ -304,7 +310,7 @@ def _campaigns_html() -> str:
     marks = "①②③④⑤⑥⑦"
     out = ["<h3>🎯 이벤트 캠페인 ①~⑦</h3><p class='help'>판정 기준 = 전체 대비 bp · "
            "유의 = |t(겹침 보정)|≥3 · 날짜≥30 · 전반/후반 같은 부호 (러너 판정). "
-           "기본은 유의 묶음만, 전체 행은 펼쳐 보기.</p>"]
+           "기본은 유의 묶음만, 전체 행은 펼쳐 보기. " + _STRAT_NOTE + "</p>"]
     for i, c in enumerate(camps):
         mk = marks[i] if i < len(marks) else ""
         out.append(f"<div class='card camp'><div class='label'>{mk} "
