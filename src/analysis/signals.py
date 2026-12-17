@@ -462,13 +462,24 @@ _NOISE_RES = (
     ("날짜", re.compile(
         r"^(\d{4}\s*년\s*)?(\d{1,2}\s*월\s*)?(\d{1,2}\s*일)?$"
         r"|^\d{4}[-./]\d{1,2}([-./]\d{1,2})?$"
-        r"|^(\d{4}\s*년?\s*)?[1-4]\s*분기$|^[1-4]Q\s*\d{2,4}$", re.I)),
+        r"|^(\d{4}\s*년?\s*)?[1-4]\s*분기$|^[1-4]Q\s*\d{2,4}$"
+        # 2026-12-18 (user: "2029년 상반기 같은건 왜 아직 나와"): half-years,
+        # year-start/end, H1/FY labels, and a date + 이후/까지-type tail.
+        r"|^(\d{4}\s*년?\s*)?(상|하)\s*반기$"
+        r"|^\d{4}\s*년\s*(초|말|중반?|연초|연말)$"
+        r"|^(?:[12]H|H[12])\s*'?\d{2,4}$|^\d{2,4}\s*[12]H$|^FY\s*'?\d{2,4}$"
+        r"|^\d{4}\s*년(\s*\d{1,2}\s*월)?(\s*\d{1,2}\s*일)?\s*(이후|이전|까지|부터|중)$",
+        re.I)),
     # Needs a currency sign, a currency word or a Korean magnitude — so a
     # company like "3M" is not an amount.
+    # 2026-12-18 (user: "35억 달러 이상 같은건 왜 아직 나와"): an amount
+    # with a size qualifier (약·최대 … 이상·규모·가량) is still an amount.
     ("금액", re.compile(
-        r"^(?:[$₩€¥]\s*\d[\d.,]*\s*(?:k|m|b|bn|million|billion|trillion|조|억|만)?"
+        r"^(?:약|최대|최소|총|무려)?\s*"
+        r"(?:[$₩€¥]\s*\d[\d.,]*\s*(?:k|m|b|bn|million|billion|trillion|조|억|만)?"
         r"|\d[\d.,]*\s*(?:조|억|만|천)?\s*(?:달러|원|엔|위안|유로|usd|krw|dollars?)"
-        r"|\d[\d.,]*\s*(?:조|억|만|천))\s*$", re.I)),
+        r"|\d[\d.,]*\s*(?:조|억|만|천))"
+        r"\s*(?:이상|이하|미만|초과|이내|규모|수준|가량|정도|안팎|내외|대)?\s*$", re.I)),
     # 2026-12-16: an amount written with Korean numerals ("수천억 엔",
     # "수십조 원") carries no digit. Needs a magnitude AND a currency word,
     # or two magnitudes, so a lone word like "수천" is not dropped. Two
