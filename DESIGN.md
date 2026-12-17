@@ -2,7 +2,7 @@
 version: alpha
 name: Thesis Dashboard
 description: >-
-  higgack/thesis 개인 RAG 지식베이스의 웹 대시보드(아카이브·노트·위키·KG·
+  higgack/Thesis 개인 RAG 지식베이스의 웹 대시보드(아카이브·노트·위키·KG·
   Universe) 팔레트. Linear 계열 뉴트럴 + 단일 인디고 액센트.
 omitted:
   - section: Elevation & Depth

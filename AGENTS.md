@@ -1,4 +1,4 @@
-# Agent instructions for this repo (higgack/thesis)
+# Agent instructions for this repo (higgack/Thesis)
 
 Single source of truth for any AI coding agent here — Claude Code,
 GitHub Copilot, anything else. `CLAUDE.md` and
@@ -1299,7 +1299,7 @@ RSS 9.2/11GB, CPU/heartbeat 워치독 재시작이 반복됐음. 대용량 PDF�
 `docker compose up -d --force-recreate bot` (env_file 재읽기). Dashboard index rebuild = 15s. Host SHARED with `~/stock` +
 `~/stock-trade` (separate host-venv bots, also Vertex via
 `GOOGLE_GENAI_USE_VERTEXAI=true`) — don't eat all RAM. Those aren't
-`higgack/thesis` (their `gemini_cache_manager.py:137` still passes
+`higgack/Thesis` (their `gemini_cache_manager.py:137` still passes
 `api_key=` → 401, their own problem).
 
 ## Docker — service vs container names
