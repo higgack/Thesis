@@ -973,6 +973,17 @@ AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
   and direction, `playbook.md`, `output/04_milestone_*.md`. Missing folder
   = "not connected", never an error. The host folder must exist (VM user)
   before the mount first deploys, or Docker creates it root-owned.
+- **Event campaigns ①~⑦** (owner 2026-12-17): `~/alpha_campaigns/<name>/`
+  (same layout) mounted `:ro` at `/app/alpha_campaigns`
+  (`ALPHA_CAMPAIGNS_DIR`), one snapshot dir each under
+  `data/alpha/campaign_snapshots/`. Rows `<bundle>__h<1|5|20>`; the
+  default table shows only rows the runner marked `significant`, all rows
+  in `<details>`. Missing folder = "아직 실행 전".
+- Reading rules on that section (don't undo): no best-so-far sparkline
+  (the runner re-runs everything daily in one order, so it isn't an
+  improvement curve) · `flagged` rows are never "best" · `analyzed` =
+  "판정 불가" (no result), `cancelled` excluded from the count · the
+  playbook is the runner's per-run verdict summary, not strategist lessons.
 
 ## Study notes (`src/notes/`, 체화 channel)
 

@@ -21,12 +21,28 @@ mount (SQLite needs to write the -shm file), so the db + -wal are copied
 to data/alpha/lab_snapshot/ when they change and the copy is read. A copy
 taken mid-write can fail to open — then the last good result is kept.
 ₩0, no LLM. Missing folder/db = "not connected", never an error.
+
+Event campaigns (①~⑦, owner 2026-12-17): the same runner also writes one
+workspace per event family under `~/alpha_campaigns/<name>/`, mounted
+read-only at `/app/alpha_campaigns`. Same layout, same WAL snapshot
+dance — each into its own snapshot dir. Rows are `<bundle>__h<1|5|20>`;
+the verdict key is `significant` (|t_vs_base|≥3 · dates≥30 · both halves
+same sign — decided by the runner, not here). A missing campaign folder
+means "not run yet", never an error.
+
+Reading notes for the mentions campaign (why the page looks the way it
+does): the runner re-runs every experiment daily in one fixed order, so
+finished_at order is list order — a best-so-far curve over it is not an
+improvement curve and is not computed. `analyzed` is what the runner
+writes when an experiment produced no result (= "판정 불가"), and
+`flagged` rows (sample < 30) are not candidates for "best".
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -38,24 +54,31 @@ from .. import config
 log = logging.getLogger(__name__)
 
 LAB_DIR = Path(os.getenv("ALPHA_LAB_DIR", "/app/alpha_lab"))
+CAMPAIGNS_DIR = Path(os.getenv("ALPHA_CAMPAIGNS_DIR", "/app/alpha_campaigns"))
+# Fixed order = the ①~⑦ numbering the owner uses.
+CAMPAIGNS = ("dart_events", "research_targets", "kg_propagation",
+             "inst_persistence", "mention_contrarian", "export_yoy",
+             "mention_market")
 _SNAP = config.DATA_DIR / "alpha" / "lab_snapshot"
+_CSNAP = config.DATA_DIR / "alpha" / "campaign_snapshots"
 _KST = timezone(timedelta(hours=9))
 
 _CACHE: dict = {"sig": None, "data": None}
+_CCACHE: dict = {}  # campaign name -> (sig, data)
 _LOCK = threading.Lock()  # render thread and /alpha share one snapshot dir
 
 
-def _sig() -> tuple:
+def _dir_sig(base: Path) -> tuple:
     out = []
     for name in ("experiments.db", "experiments.db-wal", "playbook.md",
                  "adapter/manifest.json"):
         try:
-            s = (LAB_DIR / name).stat()
+            s = (base / name).stat()
             out.append((name, s.st_mtime_ns, s.st_size))
         except OSError:
             out.append((name, None, None))
     try:
-        ms = sorted((LAB_DIR / "output").glob("04_milestone_*.md"))
+        ms = sorted((base / "output").glob("04_milestone_*.md"))
         out.append(("ms", ms[-1].name if ms else "", ms[-1].stat().st_mtime_ns
                     if ms else 0))
     except OSError:
@@ -63,9 +86,14 @@ def _sig() -> tuple:
     return tuple(out)
 
 
+def _sig() -> tuple:
+    return _dir_sig(LAB_DIR)
+
+
 def signature() -> str:
     """Cheap fingerprint for the dashboard render gate (stat() only)."""
-    return repr(_sig())
+    return repr((_sig(), tuple((n, _dir_sig(CAMPAIGNS_DIR / n))
+                               for n in CAMPAIGNS)))
 
 
 def _metric() -> dict:
@@ -82,18 +110,20 @@ def _metric() -> dict:
     return m
 
 
-def _read_db(metric: dict) -> dict:
-    _SNAP.mkdir(parents=True, exist_ok=True)
+def _snapshot_rows(base: Path, snap: Path) -> list[dict]:
+    """Copy a WAL experiments.db (+ -wal) out of a read-only mount and read
+    every row. Raises OSError/sqlite3.Error on a mid-write copy."""
+    snap.mkdir(parents=True, exist_ok=True)
     for name in ("experiments.db", "experiments.db-wal"):
-        src, dst = LAB_DIR / name, _SNAP / name
+        src, dst = base / name, snap / name
         if src.exists():
             shutil.copy2(src, dst)
         elif dst.exists():
             dst.unlink()
-    shm = _SNAP / "experiments.db-shm"
+    shm = snap / "experiments.db-shm"
     if shm.exists():
         shm.unlink()
-    c = sqlite3.connect(_SNAP / "experiments.db", timeout=5)
+    c = sqlite3.connect(snap / "experiments.db", timeout=5)
     c.row_factory = sqlite3.Row
     try:
         rows = [dict(r) for r in c.execute(
@@ -101,32 +131,148 @@ def _read_db(metric: dict) -> dict:
             " error, created_at, finished_at, updated_at FROM experiments")]
     finally:
         c.close()
+    for r in rows:
+        res = {}
+        if r.get("results_json"):
+            try:
+                res = json.loads(r["results_json"])
+            except (ValueError, TypeError):
+                res = {}
+        r["res"] = res if isinstance(res, dict) else {}
+    return rows
+
+
+def _verdict(res: dict) -> str:
+    if res.get("flagged") is True:
+        return "FLAGGED(표본<30)"
+    sc = res.get("split_consistent")
+    if sc is True:
+        return "기간 일관"
+    if sc is False:
+        return "기간 불일치"
+    return "—"
+
+
+def _read_db(metric: dict) -> dict:
+    rows = _snapshot_rows(LAB_DIR, _SNAP)
     counts: dict[str, int] = {}
-    scored = []
+    scored, flagged_n = [], 0
     for r in rows:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
         val = None
-        if r.get("results_json"):
-            try:
-                v = json.loads(r["results_json"]).get(metric["key"])
-                val = float(v) if v is not None else None
-            except (ValueError, TypeError, AttributeError):
-                val = None
+        try:
+            v = r["res"].get(metric["key"])
+            val = float(v) if v is not None else None
+        except (ValueError, TypeError):
+            val = None
         r["metric"] = val
-        if val is not None and val == val:  # drop NaN
-            scored.append(r)
+        r["eff_n"] = r["res"].get("eff_n")
+        r["verdict"] = _verdict(r["res"])
+        if val is None or val != val:  # drop missing / NaN
+            continue
+        if r["res"].get("flagged") is True:
+            flagged_n += 1  # sample < 30 — never a "best" candidate
+            continue
+        scored.append(r)
     sign = 1 if metric["maximize"] else -1
     board = sorted(scored, key=lambda r: -sign * r["metric"])[:10]
-    # Best-so-far curve in completion order: did the campaign still improve?
-    done = sorted(scored, key=lambda r: r.get("finished_at") or r.get("updated_at") or 0)
-    curve, best = [], None
-    for r in done:
-        if best is None or sign * r["metric"] > sign * best:
-            best = r["metric"]
-        curve.append(best)
-    recent = sorted(rows, key=lambda r: -(r.get("updated_at") or 0))[:8]
-    return {"counts": counts, "total": len(rows), "board": board,
-            "curve": curve, "recent": recent}
+    # Only rows that need a look: no result (analyzed) or failed — the
+    # rest are re-run daily and their timestamps carry no news.
+    attention = sorted((r for r in rows if r["status"] in ("analyzed", "failed")),
+                       key=lambda r: -(r.get("updated_at") or 0))[:8]
+    cancelled = counts.get("cancelled", 0)
+    return {"counts": counts, "total": len(rows) - cancelled,
+            "cancelled": cancelled, "board": board,
+            "best": board[0]["metric"] if board else None,
+            "flagged_scored": flagged_n, "attention": attention}
+
+
+def _first_sentence(text: str) -> str:
+    t = " ".join((text or "").split())
+    m = re.search(r"(.+?[.!?。])(\s|$)", t)
+    return (m.group(1) if m else t)[:160]
+
+
+def _latest_milestone(base: Path) -> tuple[str, str]:
+    try:
+        ms = sorted((base / "output").glob("04_milestone_*.md"))
+        if not ms:
+            return "", ""
+        return ms[-1].name, ms[-1].read_text(encoding="utf-8",
+                                               errors="replace")[:8000]
+    except OSError:
+        return "", ""
+
+
+def _campaign(name: str) -> dict:
+    base = CAMPAIGNS_DIR / name
+    sig = _dir_sig(base)
+    hit = _CCACHE.get(name)
+    if hit and hit[0] == sig:
+        return hit[1]
+    d: dict = {"name": name, "title": name}
+    if not base.is_dir() or not (base / "experiments.db").exists():
+        d["ran"] = False
+        _CCACHE[name] = (sig, d)
+        return d
+    d["ran"] = True
+    try:
+        man = json.loads((base / "adapter" / "manifest.json")
+                         .read_text(encoding="utf-8"))
+        title = _first_sentence(man.get("domain_description") or "")
+        if title:
+            d["title"] = title
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        rows = _snapshot_rows(base, _CSNAP / name)
+    except (OSError, sqlite3.Error):
+        log.warning("alpha campaign %s: snapshot unreadable (mid-write?) — "
+                    "keeping last result", name, exc_info=True)
+        if hit:
+            return hit[1]
+        rows = []
+        d["read_error"] = True
+    out = []
+    for r in rows:
+        res = r["res"]
+        out.append({"name": str(r["name"] or ""), "status": r["status"], "res": res,
+                    "significant": res.get("significant") is True,
+                    "flagged": res.get("flagged") is True,
+                    "reason": str(res.get("reason") or res.get("status")
+                                  or r.get("error") or r["status"] or "")})
+    out.sort(key=lambda x: x["name"])
+    sig_rows = sorted((x for x in out if x["significant"]),
+                      key=lambda x: -abs(_num(x["res"].get("t_vs_base")) or 0))
+    d.update(rows=out, sig_rows=sig_rows, total=len(out),
+             flagged_n=sum(1 for x in out if x["flagged"]))
+    d["milestone_name"], d["milestone"] = _latest_milestone(base)
+    _CCACHE[name] = (sig, d)
+    return d
+
+
+def _num(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f else None
+
+
+def campaigns() -> list[dict]:
+    """One dict per ①~⑦ campaign, in fixed order. Never raises per
+    campaign — a broken one is reported, the rest still show."""
+    with _LOCK:
+        out = []
+        for n in CAMPAIGNS:
+            try:
+                out.append(_campaign(n))
+            except Exception:
+                log.exception("alpha campaign %s failed", n)
+                out.append({"name": n, "title": n, "ran": True,
+                            "read_error": True, "rows": [], "sig_rows": [],
+                            "total": 0, "flagged_n": 0})
+        return out
 
 
 def _ts(v) -> str:
@@ -137,8 +283,9 @@ def _ts(v) -> str:
 
 
 def summary() -> dict:
-    """{'connected': bool, 'reason', 'metric', 'counts', 'total', 'board',
-    'curve', 'recent', 'playbook', 'milestone', 'milestone_name'}."""
+    """{'connected': bool, 'reason', 'metric', 'counts', 'total' (cancelled
+    excluded), 'cancelled', 'board', 'best', 'flagged_scored', 'attention',
+    'playbook', 'milestone', 'milestone_name'}."""
     with _LOCK:
         return _summary()
 
@@ -160,9 +307,9 @@ def _summary() -> dict:
                         "(mid-write?) — keeping last result", exc_info=True)
             if _CACHE["data"] is not None:
                 return _CACHE["data"]
-            db = {"counts": {}, "total": 0, "board": [], "curve": [],
-                  "recent": []}
-        for r in db["board"] + db["recent"]:
+            db = {"counts": {}, "total": 0, "cancelled": 0, "board": [],
+                  "best": None, "flagged_scored": 0, "attention": []}
+        for r in db["board"] + db["attention"]:
             r["finished"] = _ts(r.get("finished_at") or r.get("updated_at"))
         data = {"connected": True, "metric": metric, **db}
         try:
@@ -170,13 +317,6 @@ def _summary() -> dict:
                 encoding="utf-8", errors="replace")[:6000]
         except OSError:
             data["playbook"] = ""
-        try:
-            ms = sorted((LAB_DIR / "output").glob("04_milestone_*.md"))
-            data["milestone_name"] = ms[-1].name if ms else ""
-            data["milestone"] = (ms[-1].read_text(encoding="utf-8",
-                                                  errors="replace")[:8000]
-                                 if ms else "")
-        except OSError:
-            data["milestone_name"], data["milestone"] = "", ""
+        data["milestone_name"], data["milestone"] = _latest_milestone(LAB_DIR)
     _CACHE.update(sig=sig, data=data)
     return data

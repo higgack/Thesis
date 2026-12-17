@@ -46,6 +46,7 @@ gap:10px;margin:18px 0}
 padding:12px 14px;box-shadow:var(--shadow)}
 .card .label{font-size:12px;color:var(--muted)}
 .card .value{font-size:20px;font-weight:600;color:var(--heading);margin-top:2px}
+.camp{margin:10px 0}
 section{background:var(--panel);border:1px solid var(--border);border-radius:12px;
 padding:16px 18px;margin:16px 0;box-shadow:var(--shadow)}
 section h2{font-size:17px;margin:0 0 4px;color:var(--heading)}
@@ -156,7 +157,10 @@ def _coverage_svg(cov: list[dict]) -> str:
 _STATUS_KO = {"proposed": "제안", "to_implement": "구현 대기",
               "implemented": "구현됨", "checked": "점검 통과",
               "queued": "대기열", "running": "실행 중", "finished": "실행 끝",
-              "analyzed": "분석됨", "done": "완료", "failed": "실패"}
+              # analyzed = the runner got no result for it (owner's runner
+              # 2026-12-17) — "분석됨" read as the opposite.
+              "analyzed": "판정 불가", "done": "완료", "failed": "실패",
+              "cancelled": "취소"}
 
 
 def _fmt(v) -> str:
@@ -166,6 +170,16 @@ def _fmt(v) -> str:
 
 
 def _lab_html() -> str:
+    """🧪 실험 결과 — never lets odd runner data stop the whole page."""
+    try:
+        return _lab_html_body()
+    except Exception:
+        log.exception("alpha lab section render failed")
+        return ("<section><h2>🧪 실험 결과 (stock 알파랩)</h2>"
+                "<div class='empty'>읽기 실패 (로그 확인)</div></section>")
+
+
+def _lab_html_body() -> str:
     """🧪 실험 결과 — the ~/stock AlphaLab campaign on our signals."""
     from ..analysis import lab as L
     try:
@@ -175,71 +189,150 @@ def _lab_html() -> str:
         d = {"connected": False, "reason": "읽기 실패 (로그 확인)"}
     head = ("<section><h2>🧪 실험 결과 (stock 알파랩)</h2>"
             "<p class='help'>stock 쪽 알파랩이 아래 언급 신호로 돌린 실험. "
-            "이 캠페인 결과는 여기에만 보여.</p>")
+            "이 캠페인 결과는 여기에만 보여. 진짜 결과표는 📝 마일스톤 리포트 — "
+            "데이터가 28일 늘 때 번호가 오르고, 그 전엔 같은 번호를 매일 덮어써.</p>")
     if not d.get("connected"):
         return (head + f"<div class='empty'>{_esc(d.get('reason', ''))} — stock 쪽 "
                 "알파랩을 <code>--workspace ~/alpha_mentions</code> 로 돌리면 "
-                "여기에 실험 현황·순위·플레이북이 나타나.</div></section>")
+                "여기에 실험 현황·순위·플레이북이 나타나.</div>"
+                + _campaigns_html() + "</section>")
     m = d["metric"]
     cnt = d["counts"]
     order = ["running", "queued", "checked", "implemented", "to_implement",
-             "proposed", "finished", "analyzed", "done", "failed"]
+             "proposed", "finished", "analyzed", "done", "failed", "cancelled"]
     chips = " · ".join(f"{_STATUS_KO.get(k, k)} {cnt[k]}"
                        for k in order + sorted(set(cnt) - set(order)) if cnt.get(k))
-    best = d["curve"][-1] if d["curve"] else None
+    if d["best"] is not None:
+        best = _fmt(d["best"])
+    elif d.get("flagged_scored"):
+        best = "— (전부 표본 부족)"
+    else:
+        best = "–"
+    canc = d.get("cancelled") or 0
     cards = ("<div class='stats'>"
-             f"<div class='card'><div class='label'>실험 수</div>"
+             f"<div class='card'><div class='label'>실험 수"
+             f"{f' (취소 {canc} 제외)' if canc else ''}</div>"
              f"<div class='value'>{d['total']}</div></div>"
              f"<div class='card'><div class='label'>최고 {_esc(m['name'])}"
-             f" ({'클수록' if m['maximize'] else '작을수록'} 좋음)</div>"
-             f"<div class='value'>{_fmt(best)}</div></div>"
-             f"<div class='card'><div class='label'>최고 기록 추이</div>"
-             f"<div class='value'>{_spark_float(d['curve'], m['maximize'])}</div></div>"
+             f" ({'클수록' if m['maximize'] else '작을수록'} 좋음 · FLAGGED 제외)</div>"
+             f"<div class='value'>{_esc(best)}</div></div>"
              "</div>"
              f"<p class='help'>상태: {_esc(chips) or '–'}</p>")
     if d["board"]:
         board = ("<div class='tw'><table><thead><tr><th>#</th>"
                  "<th class='name'>실험 · 가설</th>"
-                 f"<th>{_esc(m['name'])}</th><th>끝난 시각</th></tr></thead><tbody>"
+                 f"<th>{_esc(m['name'])}</th><th>실효 n</th><th>판정</th>"
+                 "<th>끝난 시각</th></tr></thead><tbody>"
                  + "".join(
                      f"<tr><td class='rank'>{i}</td><td class='name'><b>"
                      f"{_esc(r['name'])}</b><br><span class='help'>"
                      f"{_esc((r.get('hypothesis') or r.get('description') or '')[:160])}"
                      f"</span></td><td><b>{_fmt(r['metric'])}</b></td>"
+                     f"<td>{_esc(_cell(r.get('eff_n')))}</td>"
+                     f"<td>{_esc(r.get('verdict', '—'))}</td>"
                      f"<td>{_esc(r.get('finished', ''))}</td></tr>"
                      for i, r in enumerate(d["board"], 1))
                  + "</tbody></table></div>")
+    elif d.get("flagged_scored"):
+        board = (f"<div class='empty'>결과 {d['flagged_scored']}개가 전부 "
+                 "FLAGGED(표본&lt;30) — 순위에 올리지 않음</div>")
     else:
         board = "<div class='empty'>아직 결과가 나온 실험 없음</div>"
-    recent = "".join(
+    att = "".join(
         f"<li><b>{_esc(_STATUS_KO.get(r['status'], r['status']))}</b> "
         f"{_esc(r['name'])} <span class='help'>{_esc(r.get('finished', ''))}"
-        f"{' · ⚠️ ' + _esc((r.get('error') or '')[:80]) if r.get('error') else ''}"
-        "</span></li>" for r in d["recent"])
+        f" · {_esc(str(r.get('error') or (r.get('res') or {}).get('reason') or '사유 기록 없음')[:120])}"
+        "</span></li>" for r in d["attention"])
+    att_html = (f"<h3>⚠️ 판정 불가 · 실패</h3><ul class='chk'>{att}</ul>"
+                if att else "")
     extra = ""
     if d.get("playbook"):
-        extra += ("<details><summary>📘 플레이북 (전략가가 쌓은 교훈)</summary>"
+        extra += ("<details><summary>📘 플레이북 — 판정 요약(매 실행 갱신)</summary>"
                   f"<pre class='doc'>{_esc(d['playbook'])}</pre></details>")
     if d.get("milestone"):
         extra += (f"<details><summary>📝 최신 마일스톤 리포트 "
                   f"({_esc(d['milestone_name'])})</summary>"
                   f"<pre class='doc'>{_esc(d['milestone'])}</pre></details>")
-    return (head + cards + "<h3>🏆 순위 Top 10</h3>" + board
-            + "<h3>🕒 최근 움직임</h3><ul class='chk'>" + recent + "</ul>"
-            + extra + "</section>")
+    return (head + cards + "<h3>🏆 순위 Top 10</h3>" + board + att_html
+            + extra + _campaigns_html() + "</section>")
 
 
-def _spark_float(vals: list, maximize: bool, w: int = 120, h: int = 26) -> str:
-    if len(vals) < 2:
-        return "–"
-    lo, hi = min(vals), max(vals)
-    span = (hi - lo) or 1
-    step = w / (len(vals) - 1)
-    pts = " L".join(f"{i * step:.1f},{h - 2 - ((v - lo) / span) * (h - 4):.1f}"
-                    for i, v in enumerate(vals))
-    return (f"<svg class='spark' width='{w}' height='{h}' viewBox='0 0 {w} {h}' "
-            f"role='img' aria-label='실험 {len(vals)}개 동안 최고 기록 변화'>"
-            f"<path d='M{pts}'/></svg>")
+def _cell(v, fmt: str = "{:,.0f}") -> str:
+    if v is None or v == "":
+        return "—"
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    if f != f:
+        return "—"
+    return fmt.format(f)
+
+
+def _camp_row(x: dict) -> str:
+    r = x["res"]
+    if r.get("status", "ok") != "ok" or _cell(r.get("vs_base_bp")) == "—":
+        why = _esc(x.get("reason") or "결과 없음")
+        return (f"<tr><td class='name'>{_esc(x['name'])}</td>"
+                f"<td colspan='6'>— <span class='help'>({why})</span></td></tr>")
+    t, tn = _cell(r.get("t_vs_base"), "{:+.2f}"), _cell(r.get("t_vs_base_naive"), "{:+.2f}")
+    period = (f"{r.get('sample_from') or '—'} ~ {r.get('sample_to') or '—'}")
+    flag = " <span class='help'>FLAGGED</span>" if x.get("flagged") else ""
+    return (f"<tr><td class='name'>{_esc(x['name'])}{flag}</td>"
+            f"<td>{_esc(_cell(r.get('h')))}</td>"
+            f"<td><b>{_esc(_cell(r.get('vs_base_bp'), '{:+.1f}'))}</b></td>"
+            f"<td>{_esc(t)} <span class='help'>({_esc(tn)})</span></td>"
+            f"<td>{_esc(_cell(r.get('n_dates')))}</td>"
+            f"<td>{_esc(_cell(r.get('n_events')))}</td>"
+            f"<td>{_esc(period)}</td></tr>")
+
+
+_CAMP_HEAD = ("<div class='tw'><table><thead><tr><th class='name'>묶음</th>"
+              "<th>h(일)</th><th>전체 대비 bp</th><th>t (보정 전)</th>"
+              "<th>날짜 수</th><th>사건 수</th><th>기간</th></tr></thead><tbody>")
+
+
+def _campaigns_html() -> str:
+    """①~⑦ event campaigns (~/alpha_campaigns/<name>)."""
+    from ..analysis import lab as L
+    try:
+        camps = L.campaigns()
+    except Exception:
+        log.exception("alpha campaigns failed")
+        return ("<h3>🎯 이벤트 캠페인 ①~⑦</h3>"
+                "<div class='empty'>읽기 실패 (로그 확인)</div>")
+    marks = "①②③④⑤⑥⑦"
+    out = ["<h3>🎯 이벤트 캠페인 ①~⑦</h3><p class='help'>판정 기준 = 전체 대비 bp · "
+           "유의 = |t(겹침 보정)|≥3 · 날짜≥30 · 전반/후반 같은 부호 (러너 판정). "
+           "기본은 유의 묶음만, 전체 행은 펼쳐 보기.</p>"]
+    for i, c in enumerate(camps):
+        mk = marks[i] if i < len(marks) else ""
+        out.append(f"<div class='card camp'><div class='label'>{mk} "
+                   f"<b>{_esc(c.get('title') or c['name'])}</b> "
+                   f"<span class='help'>({_esc(c['name'])})</span></div>")
+        if not c.get("ran"):
+            out.append("<div class='help'>아직 실행 전</div></div>")
+            continue
+        if c.get("read_error") and not c.get("rows"):
+            out.append("<div class='help'>⚠️ experiments.db 를 읽지 못함 "
+                       "(로그 확인)</div></div>")
+            continue
+        if c["sig_rows"]:
+            out.append(_CAMP_HEAD + "".join(_camp_row(x) for x in c["sig_rows"])
+                       + "</tbody></table></div>")
+        else:
+            out.append(f"<div class='help'>유의 묶음 없음 (총 {c['total']}행 · "
+                       f"FLAGGED {c['flagged_n']}행)</div>")
+        if c["rows"]:
+            out.append(f"<details><summary>전체 {c['total']}행</summary>"
+                       + _CAMP_HEAD + "".join(_camp_row(x) for x in c["rows"])
+                       + "</tbody></table></div></details>")
+        if c.get("milestone"):
+            out.append(f"<details><summary>📝 최신 마일스톤 "
+                       f"({_esc(c['milestone_name'])})</summary>"
+                       f"<pre class='doc'>{_esc(c['milestone'])}</pre></details>")
+        out.append("</div>")
+    return "".join(out)
 
 
 def _dropped_html(dropped: list) -> str:

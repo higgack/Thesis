@@ -65,10 +65,13 @@ def _text() -> str:
         d = lab.summary()
         if d.get("connected") and d.get("total"):
             best = d["board"][0] if d["board"] else None
-            done = sum(d["counts"].get(k, 0) for k in ("analyzed", "done"))
+            # analyzed = no result (판정 불가), not "done" (owner 2026-12-17).
+            done = d["counts"].get("done", 0)
+            na = d["counts"].get("analyzed", 0)
             lines.append("")
             lines.append(
-                f"<b>🧪 실험</b> {d['total']}개 (완료 {done})"
+                f"<b>🧪 실험</b> {d['total']}개 (완료 {done}"
+                + (f" · 판정 불가 {na}" if na else "") + ")"
                 + (f" · 최고 {html.escape(d['metric']['name'], quote=False)} "
                    f"{best['metric']:.4g} — {html.escape(best['name'], quote=False)}"
                    if best else ""))

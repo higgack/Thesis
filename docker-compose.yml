@@ -32,6 +32,10 @@ services:
       # folder as the VM user BEFORE this mount first deploys, or Docker
       # creates it root-owned and the campaign can't write to it.
       - ../alpha_mentions:/app/alpha_lab:ro
+      # ①~⑦ event campaigns (same runner, one workspace per family under
+      # ~/alpha_campaigns/<name>) — read-only, shown in the same section.
+      # Same rule: create the host folder as the VM user before deploy.
+      - ../alpha_campaigns:/app/alpha_campaigns:ro
     restart: unless-stopped
     # Sized for the LIVE VM = e2-highmem-2 (2 vCPU, 16 GB RAM — upgraded
     # 2026-07-05 from e2-standard-2/8GB). The corpus outgrew the old box:
