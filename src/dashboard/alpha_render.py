@@ -85,6 +85,21 @@ def _esc(s) -> str:
     return _html.escape(str(s if s is not None else ""), quote=True)
 
 
+def _backfill_progress(st: dict, done: int) -> str:
+    """The 과거 데이터 적재 card: where the pre-KG backfill (kg_backfill →
+    signals.rebuild) stands, from the same state backfill_status() reads.
+    Until rebuild() folds it in, the 데이터 시작일 card and coverage.csv
+    stay at the KG start — saying 추출 중/반영 대기 here explains why."""
+    if st.get("bf_rebuilt_at"):
+        return f"완료 ({_esc(st['bf_rebuilt_at'][:10])} 반영)"
+    pend = int(st.get("bf_pending") or 0)
+    if st.get("bf_complete") == "1" and done:
+        return "추출 완료 · 반영 대기"
+    if not done and not pend:
+        return "대기"
+    return f"추출 중 {done * 100 // (done + pend)}%"
+
+
 def _spark(vals: list[int], w: int = 120, h: int = 26) -> str:
     if not vals:
         return ""
@@ -258,16 +273,22 @@ def _page(token: str) -> str:
     st: dict = {}
     n_ent = 0
     first = ""
+    bf_done = 0
     if S.DB.exists():
         with S._rconn() as c:
             st = {r["k"]: r["v"] for r in c.execute("SELECT k, v FROM state")}
             n_ent = c.execute("SELECT COUNT(*) FROM ent WHERE docs >= ?",
                               (S.EXPORT_MIN_DOCS,)).fetchone()[0]
             first = c.execute("SELECT MIN(date) FROM daily").fetchone()[0] or ""
+            bf_done = c.execute("SELECT COUNT(*) FROM bf_done").fetchone()[0]
     last_id = int(st.get("last_edge_id", "0") or 0)
     max_id = int(st.get("max_seen_id", "0") or 0)
+    # 새 문서 집계 = live KG edges folded so far (last_edge_id/max_seen_id).
+    # It used to sit under the 과거 데이터 적재 label and read 완료 while the
+    # pre-KG backfill was still extracting (2026-12-18, user: "라벨 고쳐줘").
     prog = "–" if not max_id else (
         "완료" if last_id >= max_id else f"{last_id * 100 // max_id}%")
+    bf_prog = _backfill_progress(st, bf_done)
     upd = (st.get("updated_at", "") or "–")[:16].replace("T", " ")
 
     nav = " ".join(
@@ -293,7 +314,7 @@ def _page(token: str) -> str:
             "<th>급증 점수</th><th>새 연결</th><th>35일 추이</th></tr></thead>"
             f"<tbody>{rows}</tbody></table></div>")
     else:
-        surge_html = ("<div class='empty'>아직 급증 대상이 없어 — 과거 데이터 적재가 "
+        surge_html = ("<div class='empty'>아직 급증 대상이 없어 — 새 문서 집계가 "
                       "끝나면 채워져.</div>")
     if new:
         new_html = "<div class='tw'><table><thead><tr><th class='name'>대상</th>" \
@@ -320,7 +341,10 @@ def _page(token: str) -> str:
         f"<div class='value'>{n_ent:,}</div></div>"
         f"<div class='card'><div class='label'>데이터 시작일</div>"
         f"<div class='value'>{_esc(first or '–')}</div></div>"
-        f"<div class='card'><div class='label'>과거 데이터 적재</div>"
+        f"<div class='card'><div class='label'>과거 데이터 적재 "
+        "(KG 시작 이전 문서)</div>"
+        f"<div class='value'>{bf_prog}</div></div>"
+        f"<div class='card'><div class='label'>새 문서 집계</div>"
         f"<div class='value'>{prog}</div></div>"
         f"<div class='card'><div class='label'>마지막 집계 (KST)</div>"
         f"<div class='value' style='font-size:15px'>{_esc(upd)}</div></div></div>"
