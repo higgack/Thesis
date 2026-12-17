@@ -275,18 +275,69 @@ def _cell(v, fmt: str = "{:,.0f}") -> str:
     return fmt.format(f)
 
 
+def _pct(bp) -> str:
+    """bp → % (100bp = 1%) — the owner reads percent, not basis points."""
+    c = _cell(bp)
+    return "—" if c == "—" else f"{float(bp) / 100:+.2f}%"
+
+
+def _ok(x: dict) -> bool:
+    r = x["res"]
+    return r.get("status", "ok") == "ok" and _cell(r.get("vs_base_bp")) != "—"
+
+
+def _bundle(x: dict) -> tuple[str, str]:
+    """`<bundle>__h<N>` → (bundle, N)."""
+    n = str(x.get("name") or "")
+    b, sep, h = n.rpartition("__h")
+    return (b, h) if sep and h.isdigit() else (n, str(x["res"].get("h") or "?"))
+
+
+def _strength(x: dict) -> str:
+    """How far to trust one row, in words — same gates as the runner."""
+    r = x["res"]
+    if x.get("flagged"):
+        return "사건 날짜가 30일 미만이라 판단 보류"
+    if x.get("significant"):
+        return "우연일 가능성 낮음(유의)"
+    at = _abs_t(x)
+    if at >= 3:
+        return "차이는 크지만 기간 전반·후반 방향이 달라 판정 보류"
+    if at >= 2:
+        return "약한 신호 — 아직 우연과 구별되지 않음"
+    return "우연 범위"
+
+
+def _abs_t(x: dict) -> float:
+    c = _cell(x["res"].get("t_vs_base"), "{}")
+    try:
+        return abs(float(c))
+    except ValueError:
+        return 0.0
+
+
+def _plain(x: dict) -> str:
+    """One row as a sentence: '20거래일 동안 … 3.25% 덜 오름 · 우연 범위'."""
+    r = x["res"]
+    b, h = _bundle(x)
+    bp = float(r["vs_base_bp"])
+    word = "더 오름" if bp > 0 else "덜 오름(또는 더 내림)" if bp < 0 else "차이 없음"
+    return (f"{b}: 다음 거래일 시가에 사서 {h}거래일 보유하면 같은 캠페인의 "
+            f"다른 종목들 평균보다 {abs(bp) / 100:.2f}% {word} — {_strength(x)}")
+
+
 def _camp_row(x: dict) -> str:
     r = x["res"]
-    if r.get("status", "ok") != "ok" or _cell(r.get("vs_base_bp")) == "—":
+    if not _ok(x):
         why = _esc(x.get("reason") or "결과 없음")
         return (f"<tr><td class='name'>{_esc(x['name'])}</td>"
                 f"<td colspan='6'>— <span class='help'>({why})</span></td></tr>")
     t, tn = _cell(r.get("t_vs_base"), "{:+.2f}"), _cell(r.get("t_vs_base_naive"), "{:+.2f}")
     period = (f"{r.get('sample_from') or '—'} ~ {r.get('sample_to') or '—'}")
     flag = " <span class='help'>FLAGGED</span>" if x.get("flagged") else ""
-    return (f"<tr><td class='name'>{_esc(x['name'])}{flag}</td>"
+    return (f"<tr title='{_esc(_plain(x))}'><td class='name'>{_esc(x['name'])}{flag}</td>"
             f"<td>{_esc(_cell(r.get('h')))}</td>"
-            f"<td><b>{_esc(_cell(r.get('vs_base_bp'), '{:+.1f}'))}</b></td>"
+            f"<td><b>{_esc(_pct(r.get('vs_base_bp')))}</b></td>"
             f"<td>{_esc(t)} <span class='help'>({_esc(tn)})</span></td>"
             f"<td>{_esc(_cell(r.get('n_dates')))}</td>"
             f"<td>{_esc(_cell(r.get('n_events')))}</td>"
@@ -294,8 +345,85 @@ def _camp_row(x: dict) -> str:
 
 
 _CAMP_HEAD = ("<div class='tw'><table><thead><tr><th class='name'>묶음</th>"
-              "<th>h(일)</th><th>전체 대비 bp</th><th>t (보정 전)</th>"
+              "<th>h(일)</th><th>전체 대비 %</th><th>t (보정 전)</th>"
               "<th>날짜 수</th><th>사건 수</th><th>기간</th></tr></thead><tbody>")
+
+# What each campaign compares, in plain words. Facts from the runner
+# (stock bot/alpha_events.py); one line each so a wrong line is easy to spot.
+_CAMP_PLAIN = {
+    "dart_events": "어떤 <b>종류의 공시</b>가 난 종목이, 같은 날 공시가 난 다른 종목들 평균보다 "
+                   "그 뒤 더 올랐나·덜 올랐나를 본다. 공시 날 다음 거래일 시가에 사서 h거래일 뒤 시가에 판다고 친다.",
+    "research_targets": "증권사 리포트가 <b>목표가를 올린·내린·유지한</b> 종목이, 같은 날 리포트가 나온 "
+                        "다른 종목들보다 더 올랐나를 본다. 상향·하향은 같은 증권사의 직전 목표가와 비교한다.",
+    "kg_propagation": "관계로 엮인 회사 A 가 하루에 ±5% 넘게 움직였을 때, 연결된 회사 B 를 그 뒤에 사면 "
+                      "B 가 A 를 따라가나를 본다(공급·거래 / 경쟁 / 기타 관계별).",
+    "inst_persistence": "기관이 많이 사들인 종목(순매수 강도·전환·5일 연속 TOP 10, 시총 구간별)이 그 뒤 "
+                        "더 오르나를 본다. 대조군 = 기관이 가장 많이 판 하위 10.",
+    "mention_contrarian": "내 종목(보유·관심) 중 그날 <b>뉴스 언급이 가장 많은 10%</b>와 <b>가장 적은 10%</b>를 "
+                          "비교한다. 가설 = 많이 언급된 쪽은 덜 오르고 적게 언급된 쪽은 더 오른다. "
+                          "가설을 2026-12-15 에 미리 적었으므로 그 뒤 자료인 '확인(등록 후)' 줄로만 판정한다.",
+    "export_yoy": "나쁜양파 종목별 수출 글의 <b>수출액 YoY</b>(그 달 수출액이 작년 같은 달보다 몇 % 늘었나 — "
+                  "글에 적힌 값 그대로)로 종목을 나눠, 글이 올라온 다음 거래일부터 더 올랐나를 본다. "
+                  "종목당 한 달에 한 번이라 표본이 느리게 쌓인다.",
+    "mention_market": "⑤ 와 같은 가설을 <b>내가 안 보는 상장사</b>로 다시 시험한다. ⑤ 의 가설은 내 종목을 보다 "
+                      "세웠으므로 내 종목으로 확인하면 답을 보고 문제를 낸 셈이다 — 그래서 '유니버스 밖' 줄로 판정한다.",
+}
+# Campaigns that test a pre-written hypothesis: which rows judge it.
+_HYPO_ROWS = {"mention_contrarian": "확인(등록 후)", "mention_market": "유니버스 밖"}
+
+
+def _hypo_html(c: dict, tag: str) -> str:
+    """⑤⑦ hypothesis check: top 10% should be −, bottom 10% +."""
+    rows = [x for x in c["rows"] if tag in str(x.get("name") or "")]
+    ok = [x for x in rows if _ok(x)]
+    if not ok:
+        return (f"<li>가설 판정: <b>아직 표본 없음</b> — '{_esc(tag)}' 줄이 {len(rows)}개 있지만 "
+                "h거래일 뒤 시세가 아직 없다(시간이 지나면 채워진다).</li>")
+
+    def want(x):
+        b = _bundle(x)[0]
+        return -1 if "상위" in b else 1 if "하위" in b else 0
+    sgn = lambda x: (float(x["res"]["vs_base_bp"]) > 0) - (float(x["res"]["vs_base_bp"]) < 0)
+    aimed = [x for x in ok if want(x)]
+    match = [x for x in aimed if sgn(x) == want(x)]
+    sig_ok = [x for x in match if x.get("significant")]
+    sig_bad = [x for x in aimed if x.get("significant") and sgn(x) != want(x)]
+    if sig_bad:
+        verdict = f"<b>가설과 반대</b> 방향의 유의한 줄 {len(sig_bad)}개"
+    elif sig_ok:
+        verdict = f"<b>가설 지지</b> — 가설 방향으로 유의한 줄 {len(sig_ok)}개"
+    else:
+        verdict = "<b>아직 확인 안 됨</b> — 유의한 줄 없음(우연과 구별 안 됨)"
+    return (f"<li>가설 판정('{_esc(tag)}' 줄 {len(ok)}개): 방향이 가설대로인 줄 {len(match)}/{len(aimed)} · "
+            f"{verdict}</li>")
+
+
+def _camp_plain_html(c: dict) -> str:
+    """💬 쉬운 해석 — what the card compares and what it says so far."""
+    li = []
+    intro = _CAMP_PLAIN.get(c["name"])
+    if intro:
+        li.append(f"<li>무엇을 보나: {intro}</li>")
+    li.append("<li>'전체 대비 %' = 같은 캠페인에서 <b>같은 날 산 모든 종목 평균</b>보다 몇 % 더(+)·덜(−) "
+              "올랐나. 시장 전체가 아니라 같은 캠페인 안의 비교다.</li>")
+    if c["name"] in _HYPO_ROWS:
+        li.append(_hypo_html(c, _HYPO_ROWS[c["name"]]))
+    ok = [x for x in c["rows"] if _ok(x)]
+    if c["sig_rows"]:
+        li += [f"<li>⭐ {_esc(_plain(x))}</li>" for x in c["sig_rows"][:5]]
+        if len(c["sig_rows"]) > 5:
+            li.append(f"<li>… 유의 묶음 {len(c['sig_rows']) - 5}개 더(위 표)</li>")
+    elif ok:
+        live = [x for x in ok if not x.get("flagged")]
+        if live:
+            x = max(live, key=_abs_t)
+            li.append("<li>지금까지 결론: 우연과 구별되는 차이 <b>없음</b>. 가장 큰 쪽도 "
+                      f"{_esc(_plain(x))}</li>")
+        else:
+            li.append("<li>지금까지 결론: 모든 줄이 사건 날짜 30일 미만이라 <b>판단 보류</b>"
+                      " — 숫자가 커 보여도 며칠치라 믿을 수 없다.</li>")
+    return ("<details open><summary>💬 쉬운 해석</summary><ul class='chk'>"
+            + "".join(li) + "</ul></details>")
 
 
 def _campaigns_html() -> str:
@@ -308,7 +436,7 @@ def _campaigns_html() -> str:
         return ("<h3>🎯 이벤트 캠페인 ①~⑦</h3>"
                 "<div class='empty'>읽기 실패 (로그 확인)</div>")
     marks = "①②③④⑤⑥⑦"
-    out = ["<h3>🎯 이벤트 캠페인 ①~⑦</h3><p class='help'>판정 기준 = 전체 대비 bp · "
+    out = ["<h3>🎯 이벤트 캠페인 ①~⑦</h3><p class='help'>판정 기준 = 전체 대비 % (100bp = 1%) · "
            "유의 = |t(겹침 보정)|≥3 · 날짜≥30 · 전반/후반 같은 부호 (러너 판정). "
            "기본은 유의 묶음만, 전체 행은 펼쳐 보기. " + _STRAT_NOTE + "</p>"]
     for i, c in enumerate(camps):
@@ -323,6 +451,7 @@ def _campaigns_html() -> str:
             out.append("<div class='help'>⚠️ experiments.db 를 읽지 못함 "
                        "(로그 확인)</div></div>")
             continue
+        out.append(_camp_plain_html(c))
         if c["sig_rows"]:
             out.append(_CAMP_HEAD + "".join(_camp_row(x) for x in c["sig_rows"])
                        + "</tbody></table></div>")
