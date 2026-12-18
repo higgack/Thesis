@@ -409,6 +409,12 @@ def _camp_plain_html(c: dict) -> str:
         li.append(f"<li>무엇을 보나: {intro}</li>")
     li.append("<li>'전체 대비 %' = 같은 캠페인에서 <b>같은 날 산 모든 종목 평균</b>보다 몇 % 더(+)·덜(−) "
               "올랐나. 시장 전체가 아니라 같은 캠페인 안의 비교다.</li>")
+    # Owner 2026-12-18: "왜 기간이 다 달라? 오늘이나 어제가 마지막이어야 하지 않아?"
+    # sample_from/to are entry dates of events whose h-day exit bar already exists
+    # (stock bot/alpha_events.py event_returns), so a longer h ends earlier.
+    li.append("<li>'기간' = <b>산 날</b>(사건 다음 거래일)의 처음 ~ 마지막. h거래일 뒤 시세가 이미 나온 "
+              "사건만 넣으므로 h 가 길수록 끝 날짜가 이르다(h20 은 약 한 달 전까지). 최근 사건은 "
+              "h거래일이 지나면 자동으로 들어간다.</li>")
     if c["name"] in _HYPO_ROWS:
         li.append(_hypo_html(c, _HYPO_ROWS[c["name"]]))
     ok = [x for x in c["rows"] if _ok(x)]
