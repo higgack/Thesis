@@ -28,12 +28,17 @@ from . import signals
 log = logging.getLogger(__name__)
 
 PURPOSE = "kg_backfill"
-# ≈ ₩0.5/doc (Flash-Lite, summary ≤8k chars) → 45,575 docs ≈ ₩23k total,
-# about 5 days at this cap. 0 stops the job.
-DAILY_BUDGET_KRW = float(os.getenv("KG_BACKFILL_DAILY_KRW", "5000"))
+# ≈ ₩0.5/doc (Flash-Lite, summary ≤8k chars) → 45,575 docs ≈ ₩23k total.
+# No daily cap by default (owner 2026-12-18: "한도를 두지 말고 끝날 때까지 쭉,
+# 끝나면 텔레그램") — it was ₩5,000/day via KG_BACKFILL_DAILY_KRW, which
+# .env.example set to 5000, so a host .env copied from it would keep the
+# cap. The knob is renamed so that old line is inert: set
+# KG_BACKFILL_CAP_KRW to a number to cap again; 0 stops the job.
+_CAP = (os.getenv("KG_BACKFILL_CAP_KRW", "") or "").strip()
+DAILY_BUDGET_KRW = float(_CAP) if _CAP else float("inf")
 PER_RUN = 60
 CONCURRENCY = 4
-INTERVAL_SEC = 300
+INTERVAL_SEC = 120      # was 300 while capped; overlapping runs are skipped by the job queue
 MIN_BODY = 40           # same floor as kg_extract.extract
 
 
@@ -139,6 +144,31 @@ async def run_once() -> dict:
     log.info("kg backfill: +%d docs (%d failed) · %d left", len(done),
              failed, left)
     return {"done": len(done), "failed": failed, "pending": left}
+
+
+def done_notice() -> str:
+    """Telegram text once the backfill is folded in (signals.rebuild set
+    bf_rebuilt_at), then never again for that rebuild — '' otherwise."""
+    if not signals.DB.exists():
+        return ""
+    with signals._conn() as c:
+        at = signals._state(c, "bf_rebuilt_at")
+        if not at or signals._state(c, "bf_notified") == at:
+            return ""
+        n = c.execute("SELECT COUNT(*) FROM bf_done").fetchone()[0]
+        signals._set_state(c, "bf_notified", at)
+    live = signals.live_start(store=False) or "?"
+    return (f"🧪 과거 데이터 적재 완료 — KG 시작({live}) 이전 문서 {n:,}건 추출 · "
+            f"도착일 기준으로 반영({at[:10]}). 이제 Alpha 데이터 시작일이 앞당겨졌습니다.")
+
+
+async def notify_if_done(bot, chat_id) -> None:
+    try:
+        msg = await asyncio.to_thread(done_notice)
+        if msg and chat_id:
+            await bot.send_message(chat_id, msg)
+    except Exception:
+        log.exception("kg backfill done notice failed")
 
 
 async def job(ctx) -> None:

@@ -45,6 +45,10 @@ async def _job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await asyncio.to_thread(_run_locked)
     except Exception:
         log.exception("alpha signal job failed")
+    # signals.run_once() folds the finished past-doc backfill in (rebuild) —
+    # tell the owner once, on the run that did it (owner 2026-12-18).
+    from . import kg_backfill
+    await kg_backfill.notify_if_done(ctx.bot, config.TELEGRAM_OWNER_ID)
 
 
 def _text() -> str:
@@ -111,7 +115,7 @@ def register(app: Application) -> None:
     app.job_queue.run_repeating(_job, interval=_INTERVAL_SEC, first=180,
                                 name="alpha_signals",
                                 job_kwargs={"misfire_grace_time": None})
-    # Past-doc KG backfill (2026-12-16): its own daily budget, see module.
+    # Past-doc KG backfill (2026-12-16): uncapped since 2026-12-18, see module.
     from . import kg_backfill
     app.job_queue.run_repeating(kg_backfill.job,
                                 interval=kg_backfill.INTERVAL_SEC, first=240,

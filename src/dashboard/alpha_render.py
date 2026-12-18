@@ -416,6 +416,15 @@ def _camp_plain_html(c: dict) -> str:
         li += [f"<li>⭐ {_esc(_plain(x))}</li>" for x in c["sig_rows"][:5]]
         if len(c["sig_rows"]) > 5:
             li.append(f"<li>… 유의 묶음 {len(c['sig_rows']) - 5}개 더(위 표)</li>")
+        # Bundles with no significant horizon are still measured — name them,
+        # or a card listing 5 stars reads as "only these exist" (owner
+        # 2026-12-18: "계약이나 신규투자 등등 더 있지 않아?").
+        sig_b = {_bundle(x)[0] for x in c["sig_rows"]}
+        rest = sorted({_bundle(x)[0] for x in ok} - sig_b)
+        if rest:
+            li.append(f"<li>그 밖에 잰 묶음 {len(rest)}개는 아직 우연 범위: "
+                      f"{_esc(' · '.join(rest[:20]))}{' …' if len(rest) > 20 else ''}"
+                      f" — 숫자는 아래 '전체 {c.get('total', len(c['rows']))}행'을 펼쳐 보기</li>")
     elif ok:
         live = [x for x in ok if not x.get("flagged")]
         if live:

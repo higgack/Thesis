@@ -946,10 +946,14 @@ AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
 - **Past-doc backfill (owner 2026-12-16 "백필해줘") — the ONE LLM cost here.**
   meta.db starts 2026-05-06 but the KG went live 2026-06-24 (`live_start()`
   = first edge's KST day); 45,575 docs in between were never extracted.
-  `analysis/kg_backfill.py` (job `alpha_kg_backfill`, 5 min, 60 docs/run,
+  `analysis/kg_backfill.py` (job `alpha_kg_backfill`, 2 min, 60 docs/run,
   concurrency 4) runs them through `kg_extract.extract(strict=True)` under
-  its OWN cost purpose `kg_backfill` and cap `KG_BACKFILL_DAILY_KRW`
-  (₩5,000/day, 0 = off; ≈₩0.5/doc → ~5 days). A doc is marked done
+  its OWN cost purpose `kg_backfill` (≈₩0.5/doc). **No daily cap** since
+  2026-12-18 (owner: run to the end, then Telegram) — `KG_BACKFILL_CAP_KRW`
+  caps it again (0 = off); the old `KG_BACKFILL_DAILY_KRW` is ignored on
+  purpose (`.env.example` shipped it as 5000). When `rebuild()` folds the
+  finished backfill in, the next `alpha_signals` run DMs the owner once
+  (`kg_backfill.done_notice`, state `bf_notified`). A doc is marked done
   (`signals.db` `bf_done`) only after a successful call. These docs are
   dated by ARRIVAL (`ingested_at`, KST), not by extraction — their edge `ts`
   is the re-read day. `update()` SKIPS them (counted as `prelive_waiting`);
