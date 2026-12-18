@@ -65,6 +65,7 @@ td.rank{color:var(--muted)}
 ul.chk{list-style:none;margin:0;padding:0}
 ul.chk li{padding:7px 0;border-bottom:1px solid var(--border-soft);font-size:13.5px}
 ul.chk li b{display:inline-block;min-width:110px}
+ul.chk.plain li b{display:inline;min-width:0}
 .st-ok{color:var(--memo)} .st-warn{color:var(--danger)} .st-info{color:var(--muted)}
 .cov{display:block;width:100%;height:90px}
 .cov .in{fill:var(--border)} .cov .kg{fill:var(--accent)}
@@ -362,9 +363,10 @@ _CAMP_PLAIN = {
     "mention_contrarian": "내 종목(보유·관심) 중 그날 <b>뉴스 언급이 가장 많은 10%</b>와 <b>가장 적은 10%</b>를 "
                           "비교한다. 가설 = 많이 언급된 쪽은 덜 오르고 적게 언급된 쪽은 더 오른다. "
                           "가설을 2026-12-15 에 미리 적었으므로 그 뒤 자료인 '확인(등록 후)' 줄로만 판정한다.",
-    "export_yoy": "나쁜양파 종목별 수출 글의 <b>수출액 YoY</b>(그 달 수출액이 작년 같은 달보다 몇 % 늘었나 — "
-                  "글에 적힌 값 그대로)로 종목을 나눠, 글이 올라온 다음 거래일부터 더 올랐나를 본다. "
-                  "종목당 한 달에 한 번이라 표본이 느리게 쌓인다.",
+    "export_yoy": "수출입 대시보드의 <b>관세청 품목 수출 YoY</b>(그 품목의 그 달 수출이 작년 같은 달보다 몇 % 늘었나)로 "
+                  "그 품목의 관련 상장사를 나눠, 관세청 확정치가 나오는 날(다음 달 15일로 추정) 다음 거래일부터 더 올랐나를 "
+                  "본다. 품목→회사 연결은 수출입 대시보드의 관련기업 목록 그대로라, 그 품목이 회사 매출에서 얼마인지는 모른다. "
+                  "한 달에 한 번이라 표본이 느리게 쌓인다.",
     "mention_market": "⑤ 와 같은 가설을 <b>내가 안 보는 상장사</b>로 다시 시험한다. ⑤ 의 가설은 내 종목을 보다 "
                       "세웠으므로 내 종목으로 확인하면 답을 보고 문제를 낸 셈이다 — 그래서 '유니버스 밖' 줄로 판정한다.",
 }
@@ -422,7 +424,7 @@ def _camp_plain_html(c: dict) -> str:
         else:
             li.append("<li>지금까지 결론: 모든 줄이 사건 날짜 30일 미만이라 <b>판단 보류</b>"
                       " — 숫자가 커 보여도 며칠치라 믿을 수 없다.</li>")
-    return ("<details open><summary>💬 쉬운 해석</summary><ul class='chk'>"
+    return ("<details open><summary>💬 쉬운 해석</summary><ul class='chk plain'>"
             + "".join(li) + "</ul></details>")
 
 
