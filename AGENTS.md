@@ -493,6 +493,14 @@ A build still running at 10 min (`BUILD_SLOW_SEC`) sends ONE "⏳ 빌드
 later minute meanwhile). Don't add `timeout` to `compose_up` — it can't
 reach the buildx child that keeps holding the lock.
 
+- **A failed BUILD is retried, a failed pull is not the only latch**
+  (2026-12-20): the build-failure path `docker rm -f`s the bot before its
+  second attempt, and a pull that succeeded leaves LOCAL==REMOTE — so a
+  build that died (disk full, 7ee54ee) left the bot DOWN with nothing
+  retrying until the next push. Now `BUILD_FAIL_LATCH` holds that sha and
+  `retry_failed_build` rebuilds it every 30 min (first failed retry
+  announced, later ones silent), and `free_disk_hard` (all build cache,
+  at ≥80% after the gentle prune) runs before each second attempt.
 - **`scheduler_watchdog.sh` is NOT this project** (it monitors an unrelated
   legacy host-process system) — don't touch it or assume it covers
   `thesis-bot-1`.

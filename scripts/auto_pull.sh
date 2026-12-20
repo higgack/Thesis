@@ -301,6 +301,96 @@ check_cpu_overload() {
     fi
 }
 
+# Disk guard. The torch layer (line 30 of Dockerfile) cache-busts on every
+# code push, so each deploy re-downloads a multi-GB wheel + new image
+# layers + build cache. Left unchecked this fills the 58G boot disk and the
+# build dies mid-`pip install` with `[Errno 28] No space left on device`
+# (happened 2026-06-24 — three back-to-back rebuilds → 100%). When the root
+# fs is tight, reclaim build cache + dangling images BEFORE building so the
+# build has room. Running containers' images are protected; data/ bind mount
+# + named volumes are never touched by builder/image prune. No-op when there's
+# plenty of headroom (keeps the warm build cache for fast rebuilds).
+free_disk_if_needed() {
+    local use
+    use=$(df --output=pcent / 2>/dev/null | tail -1 | tr -dc '0-9')
+    [ -n "$use" ] || return 0
+    if [ "$use" -ge 85 ]; then
+        echo "disk ${use}% ≥85% — pruning build cache + dangling images" >>"$LOG"
+        # NOT -af: a full prune deletes the multi-GB torch/deps layers, so
+        # the very next deploy is a 10-20 min cold build (2026-07-08 — a
+        # burst of deploys crossed 85%, -af fired, the following build
+        # re-downloaded torch from scratch). --keep-storage retains the
+        # most-recently-used ~6GB — the hot torch + deps layers are used
+        # by every build, so they survive; stale cache still gets freed.
+        docker builder prune -f --keep-storage 6g >>"$LOG" 2>&1 || true
+        docker image prune -f >>"$LOG" 2>&1 || true
+        local after
+        after=$(df --output=pcent / 2>/dev/null | tail -1 | tr -dc '0-9')
+        echo "disk after prune: ${after:-?}%" >>"$LOG"
+    fi
+}
+
+compose_up() {
+    docker compose --profile local-api up -d --build --remove-orphans \
+        "$@" >>"$LOG" 2>&1
+}
+
+# Build-failure retry (2026-12-20). A pull that succeeds but whose build
+# fails leaves LOCAL==REMOTE, so every later minute took the "nothing new"
+# branch and never built again -- and the failure path below had already
+# `docker rm -f`'d the bot, so the bot stayed DOWN until the next push
+# (2026-12-20: disk full during 7ee54ee's build; only mcp-server was left).
+# Now the failed sha is latched and rebuilt every BUILD_RETRY_SEC. Only the
+# first failed retry is announced, so a persistent failure can't spam.
+BUILD_FAIL_LATCH="/tmp/thesis_build_failed_sha"
+BUILD_RETRY_SEC=1800
+retry_failed_build() {
+    [ -f "$BUILD_FAIL_LATCH" ] || return 0
+    local sha tries last now
+    sha=$(head -1 "$BUILD_FAIL_LATCH" | tr -dc 'a-f0-9')
+    if [ "$sha" != "$LOCAL" ]; then
+        rm -f "$BUILD_FAIL_LATCH"
+        return 0
+    fi
+    tries=$(sed -n 2p "$BUILD_FAIL_LATCH" | tr -dc '0-9')
+    tries=${tries:-0}
+    last=$(stat -c %Y "$BUILD_FAIL_LATCH" 2>/dev/null || echo 0)
+    now=$(date +%s)
+    [ $((now - last)) -ge "$BUILD_RETRY_SEC" ] || return 0
+    tries=$((tries + 1))
+    printf '%s\n%s\n' "$sha" "$tries" > "${BUILD_FAIL_LATCH}.tmp" \
+        && mv "${BUILD_FAIL_LATCH}.tmp" "$BUILD_FAIL_LATCH"
+    echo "===== $(date) — retrying failed build ${sha:0:7} (try ${tries}) =====" >>"$LOG"
+    date +%s > "$DEPLOY_STAMP_FILE"
+    free_disk_if_needed
+    free_disk_hard
+    if compose_up; then
+        rm -f "$BUILD_FAIL_LATCH"
+        docker image prune -f >>"$LOG" 2>&1 || true
+        date +%s > "$DEPLOY_STAMP_FILE"
+        notify "✅ 빌드 재시도 성공 (${tries}회째): ${sha:0:7}"
+    elif [ "$tries" -eq 1 ]; then
+        local tail_
+        tail_=$(tail -8 "$LOG")
+        notify "❌ 빌드 재시도도 실패: ${sha:0:7}${NL}$((BUILD_RETRY_SEC / 60))분마다 조용히 다시 시도해요.${NL}${tail_:0:500}"
+    fi
+    exit 0
+}
+
+# Hard prune, only when the disk is still tight after the gentle one:
+# ALL build cache goes (next build is cold, 20-50 min) rather than a
+# build that dies with "no space left on device" and leaves no bot.
+free_disk_hard() {
+    local use
+    use=$(df --output=pcent / 2>/dev/null | tail -1 | tr -dc '0-9')
+    [ -n "$use" ] || return 0
+    if [ "$use" -ge 80 ]; then
+        echo "disk ${use}% ≥80% after gentle prune — pruning ALL build cache" >>"$LOG"
+        docker builder prune -af >>"$LOG" 2>&1 || true
+        docker image prune -f >>"$LOG" 2>&1 || true
+    fi
+}
+
 git fetch origin "$BRANCH" >/dev/null 2>>"$LOG" || exit 0
 LOCAL=$(git rev-parse HEAD 2>/dev/null || echo none)
 REMOTE=$(git rev-parse "origin/$BRANCH" 2>/dev/null || echo none)
@@ -315,6 +405,7 @@ REMOTE=$(git rev-parse "origin/$BRANCH" 2>/dev/null || echo none)
 # 2026-05-27 after a BM25-warm-up restart loop; revived 2026-06 as
 # alert-only — see check_heartbeat() comment for the full rationale.)
 if [ "$LOCAL" = "$REMOTE" ]; then
+    retry_failed_build
     check_heartbeat
     check_cpu_overload
     exit 0
@@ -352,40 +443,6 @@ fi
 # unrestarted for as long as the pull stayed broken.
 
 [ "$QUIET" -eq 1 ] || notify "🚀 배포 시작: ${SUBJECT}"
-
-# Disk guard. The torch layer (line 30 of Dockerfile) cache-busts on every
-# code push, so each deploy re-downloads a multi-GB wheel + new image
-# layers + build cache. Left unchecked this fills the 58G boot disk and the
-# build dies mid-`pip install` with `[Errno 28] No space left on device`
-# (happened 2026-06-24 — three back-to-back rebuilds → 100%). When the root
-# fs is tight, reclaim build cache + dangling images BEFORE building so the
-# build has room. Running containers' images are protected; data/ bind mount
-# + named volumes are never touched by builder/image prune. No-op when there's
-# plenty of headroom (keeps the warm build cache for fast rebuilds).
-free_disk_if_needed() {
-    local use
-    use=$(df --output=pcent / 2>/dev/null | tail -1 | tr -dc '0-9')
-    [ -n "$use" ] || return 0
-    if [ "$use" -ge 85 ]; then
-        echo "disk ${use}% ≥85% — pruning build cache + dangling images" >>"$LOG"
-        # NOT -af: a full prune deletes the multi-GB torch/deps layers, so
-        # the very next deploy is a 10-20 min cold build (2026-07-08 — a
-        # burst of deploys crossed 85%, -af fired, the following build
-        # re-downloaded torch from scratch). --keep-storage retains the
-        # most-recently-used ~6GB — the hot torch + deps layers are used
-        # by every build, so they survive; stale cache still gets freed.
-        docker builder prune -f --keep-storage 6g >>"$LOG" 2>&1 || true
-        docker image prune -f >>"$LOG" 2>&1 || true
-        local after
-        after=$(df --output=pcent / 2>/dev/null | tail -1 | tr -dc '0-9')
-        echo "disk after prune: ${after:-?}%" >>"$LOG"
-    fi
-}
-
-compose_up() {
-    docker compose --profile local-api up -d --build --remove-orphans \
-        "$@" >>"$LOG" 2>&1
-}
 
 # Slow-build notice (2026-11-08). The build has no time limit on purpose:
 # that day one took 51 min while still progressing (unpacking ~570 MB/min
@@ -425,10 +482,13 @@ if git pull --ff-only origin "$BRANCH" >>"$LOG" 2>&1; then
         docker rm -f thesis-bot-1 thesis-forward-listener-1 \
             thesis-telegram-bot-api-1 thesis-dashboard-1 \
             >>"$LOG" 2>&1 || true
+        free_disk_hard
         compose_up || {
             stop_slow_build_notice
+            printf '%s\n0\n' "$REMOTE" > "${BUILD_FAIL_LATCH}.tmp" \
+                && mv "${BUILD_FAIL_LATCH}.tmp" "$BUILD_FAIL_LATCH"
             TAIL=$(tail -15 "$LOG")
-            notify "❌ 배포 실패: ${SUBJECT}${NL}${TAIL:0:600}"
+            notify "❌ 배포 실패: ${SUBJECT}${NL}${TAIL:0:600}${NL}(빌드는 $((BUILD_RETRY_SEC / 60))분 뒤 자동 재시도)"
             exit 1
         }
     fi
