@@ -997,7 +997,7 @@ at 18:00 KST into study notes (category 「IR」) AND RAG.
   us-central1 VM and an asia-northeast3 test VM — even with a browser
   UA; 200 from the owner's home PC). OpenDART has no 기업설명회 filings
   (7 days of 공정공시 checked, 0). So the **owner's PC fetches**
-  (`scripts/kind_ir_fetch.ps1`, Windows Task Scheduler) and POSTs each PDF
+  (`src/ir/kind_ir_fetch.ps1`, Windows Task Scheduler) and POSTs each PDF
   to the dashboard `/<token>/ir/upload` (token-gated, no basic auth, raw
   body streamed to disk — the dashboard is capped at 200 MB). Don't move
   the fetch into the bot "to remove the PC dependency" without re-testing

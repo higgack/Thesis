@@ -3,7 +3,7 @@
 Why an inbox at all: KIND (kind.krx.co.kr) answers 403 to every cloud IP
 we tried — this session, the us-central1 VM and an asia-northeast3 test VM
 (2026-12-20) — but 200 to the owner's home PC. So the owner's PC fetches
-the PDFs (scripts/kind_ir_fetch.ps1) and POSTs each one to the dashboard
+the PDFs (src/ir/kind_ir_fetch.ps1) and POSTs each one to the dashboard
 (`/<token>/ir/upload`), which parks it here. The bot's daily 18:00 KST job
 (`ir_inbox_daily`) turns each parked PDF into a study note (category IR)
 and a RAG document.

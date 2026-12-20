@@ -2679,7 +2679,7 @@ KG에 쌓인 관계를 <b>날짜별 숫자</b>로 바꿔 분석하는 곳. LLM �
 
 <b>🎤 17. KIND IR 자료 자동 학습</b>
 KIND IR자료실(kind.krx.co.kr)은 클라우드 IP를 막아서(403) <b>집 PC</b>가 받는다.
-• 집 PC 작업 스케줄러(scripts/kind_ir_fetch.ps1)가 새 IR PDF를 대시보드로 올림
+• 집 PC 작업 스케줄러(src/ir/kind_ir_fetch.ps1)가 새 IR PDF를 대시보드로 올림
   (PC가 꺼져 있던 날 것은 다음에 켜질 때 몰아서)
 • 매일 <b>18:00</b> 봇이 올라온 PDF를 학습 노트(종류 「IR」) + RAG에 학습하고
   텔레그램으로 한 번 요약. 올라온 게 없으면 알림 없음

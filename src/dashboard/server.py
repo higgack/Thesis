@@ -161,6 +161,10 @@ _INGEST_STATUS_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ingest/(\d+)/?$")
 # KIND IR PDF upload from the owner's PC (src/ir/inbox.py explains why the
 # PC fetches). POST /<token>/ir/upload, raw PDF body, X-IR-* headers.
 _IR_UPLOAD_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ir/upload/?$")
+# The PC script itself, so the PC's launcher always runs the repo's latest
+# copy (a fix ships with a normal deploy, nothing to redo on the PC).
+_IR_SCRIPT_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ir/kind_ir_fetch\.ps1$")
+_IR_SCRIPT = Path(__file__).resolve().parent.parent / "ir" / "kind_ir_fetch.ps1"
 
 # Each natural-language ask is a real Gemini spend, so reject floods
 # before they ever reach the bot. Single-owner dashboard → generous.
@@ -266,6 +270,24 @@ class Handler(SimpleHTTPRequestHandler):
         mis = _INGEST_STATUS_RE.match(parsed.path)
         if mis:
             self._handle_ingest_status(mis.group(1), int(mis.group(2)))
+            return
+        mip = _IR_SCRIPT_RE.match(parsed.path)
+        if mip:
+            # Token-only like the upload it pairs with (the PC has no
+            # basic-auth credentials).
+            if not _TOKEN or not _eq(mip.group(1), _TOKEN):
+                self.send_error(403, "forbidden")
+                return
+            try:
+                body = _IR_SCRIPT.read_bytes()
+            except OSError:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("content-type", "text/plain; charset=utf-8")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         if not self._check_basic_auth():
             return
