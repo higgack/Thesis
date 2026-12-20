@@ -1998,8 +1998,8 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 📚 Wiki http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/wiki/
 📒 학습 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/notes/
 🔖 링크 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/links/
-🌌 유니버스 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/universe/
 🧪 알파랩(/alpha) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/alpha/
+🌌 유니버스 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/universe/
 
 <b>【2. 명령어】</b>
 
