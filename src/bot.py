@@ -2040,6 +2040,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 📒 <b>학습 노트</b>: /notes · /notes_resync · 상세: /notes_guide
 🔖 <b>링크 보관함</b>(링크·파일·글 원본만·₩0): /links [kw] · /links_bind · 상세: /links_guide
+🎤 <b>KIND IR</b>(18시 노트+RAG): /ir [now]
 
 🇰🇷 <b>한국</b>
   KIPRIS: /company_patents · /patent_detail · /citing_patents
@@ -2051,26 +2052,26 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 ℹ️ <b>기타</b>: /start · /help · 상세: /guide_lookup
 
-<b>【3. 핵심】</b> 자료→수집·요약·임베딩·Obsidian · 자연어→도구 · 메모리 7턴
+<b>【3. 핵심】</b> 자료→요약·임베딩·Obsidian · 자연어→도구 · 메모리 7턴
 
 <b>【4. 자연어 트리거】</b>
-🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)+가이던스+차트(누락 자동 보강·이상치 경고)
+🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)·가이던스·차트(자동 보강·경고)
 
 <b>【5. 자료 인입】</b> URL·PDF·PPTX·DOCX·XLSX·HWP/HWPX·이미지·음성·영상·YouTube·텍스트 전송
-• PDF 텍스트 자동. sparse PDF는 <b>자동 OCR 0p</b> + 학습 직후 3-버튼 [📄 OCR / 📝 텍스트만 / 🚫]. image-only 3p · [OCR] 강제 · 음성=Gemini STT · 영상=Gemini 네이티브 이해(20MB, 버킷 설정 시 2GB·60분·15분 구간별) · YouTube=자막→음성→Gemini URL(유료) · <b>.txt/.md/.csv 학습 제외</b>
+• PDF 텍스트 자동. sparse PDF는 <b>자동 OCR 0p</b> + 3-버튼 [📄 OCR / 📝 텍스트만 / 🚫]. image-only 3p · [OCR] 강제 · 음성=Gemini STT · 영상=Gemini 이해(20MB, 버킷 시 2GB·60분·15분 구간별) · YouTube=자막→음성→Gemini URL(유료) · <b>.txt/.md/.csv 학습 제외</b>
 차단: LinkedIn/FB/IG · Reuters/Bloomberg/WSJ/FT/NYT/WaPo · claude.ai(→PDF로)
 
 <b>【6. 자동 포워딩】</b> .env LISTEN_CHANNELS·LISTEN_PLAIN_CHANNELS
-[Noah 디지스트] 📋 TG 원문 fetch / 📰 Substack URL relay / 그 외 drop
+[Noah 디지스트] 📋 TG 원문 / 📰 Substack URL / 그 외 drop
 [PLAIN] 텍스트만: Fundeasyearnings / 전체: aicorporateanalysisdeepdive
 [URL전용] benineb9·getfeed: naver/youtube/t.me 자동, 그외=알림
-[제목필터] insidertracking: 미국 레딧 분석만
+[제목필터] insidertracking: 레딧 분석만
 
 <b>【7. 모델】</b> Embed gemini-embedding-001 · Lite flash-lite · 답변 flash · /deep pro · 캐시 1h
 
 <b>【8. Retry】</b> 자동1회→/failed(🔁3회후폐기) · in_flight→자동재개
 
-<b>【9. 문제해결】</b> 막힘→/queue_panic · CPU 과부하→자동 재시작"""
+<b>【9. 문제해결】</b> 막힘→/queue_panic · CPU 과부하→자동재시작"""
 
 
 # Detailed multi-section guide for the patent suite. Kept separate
@@ -2675,6 +2676,15 @@ KG에 쌓인 관계를 <b>날짜별 숫자</b>로 바꿔 분석하는 곳. LLM �
   점수에서 뺀다. 수집 공백·추출 부족일은 0이 아니라 결측.
 • 15분마다 집계. 처음 배포 뒤 과거 데이터를 몇 시간에 걸쳐 나눠 적재하고,
   적재가 끝나야 CSV가 생긴다.
+
+<b>🎤 17. KIND IR 자료 자동 학습</b>
+KIND IR자료실(kind.krx.co.kr)은 클라우드 IP를 막아서(403) <b>집 PC</b>가 받는다.
+• 집 PC 작업 스케줄러(scripts/kind_ir_fetch.ps1)가 새 IR PDF를 대시보드로 올림
+  (PC가 꺼져 있던 날 것은 다음에 켜질 때 몰아서)
+• 매일 <b>18:00</b> 봇이 올라온 PDF를 학습 노트(종류 「IR」) + RAG에 학습하고
+  텔레그램으로 한 번 요약. 올라온 게 없으면 알림 없음
+• <b>/ir</b> 대기·완료·실패 건수 · <b>/ir now</b> 18:00을 기다리지 않고 바로 학습(💰)
+• 실패는 다음 날 다시, 3번 실패하면 중단(data/ir_inbox/failed/)
 """
 
 
@@ -14848,7 +14858,7 @@ _DASH_PAID_COMMANDS = frozenset({
     "kr_rnd_projects", "kr_related", "kr_outcomes",
     "kr_govt_reports", "kr_agency_rnd", "kr_rnd_issues",
     "ingest_url", "eval", "eval_seed",
-    "wiki_run", "wiki_drain", "wiki_backfill",
+    "wiki_run", "wiki_drain", "wiki_backfill", "ir",
 })
 
 _DASH_MUTATION_COMMANDS = frozenset({
@@ -15556,6 +15566,12 @@ def main():
         _alpha_tg.register(app)
     except Exception:
         log.exception("alpha-lab handler registration failed (non-fatal)")
+    # 🎤 KIND IR: PDFs the owner's PC uploads → 18:00 note(IR) + RAG.
+    try:
+        from .ir import telegram as _ir_tg
+        _ir_tg.register(app)
+    except Exception:
+        log.exception("kind-ir handler registration failed (non-fatal)")
     app.add_handler(CommandHandler("queue", cmd_queue))
     app.add_handler(CommandHandler("audit", cmd_audit))
     app.add_handler(CommandHandler("blocked_hosts", cmd_blocked_hosts))

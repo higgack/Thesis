@@ -26,6 +26,7 @@ import os
 import re
 import sqlite3
 import sys
+from datetime import datetime, timedelta, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
@@ -94,8 +95,8 @@ _NOTE_DELETE_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/notes/(.+?)/?$")
 _NOTE_CAT_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/notes/(.+)/category/?$")
 # Every category is the owner's hand pick since 2026-12-06 (no auto
 # classifier); new notes start in 미분류.
-_NOTE_CATS = ("미분류", "종목", "산업", "전략", "투자론", "스터디", "반도체", "AI",
-             "코인", "공부", "대학원", "부동산", "그외")
+_NOTE_CATS = ("미분류", "종목", "IR", "산업", "전략", "투자론", "스터디", "반도체",
+             "AI", "코인", "공부", "대학원", "부동산", "그외")
 # Study-note 중요 표시 토글: POST /<token>/notes/<id>/important {important:bool}
 _NOTE_IMPORTANT_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/notes/(.+)/important/?$")
 # Study-note 읽음 표시 토글: POST /<token>/notes/<id>/read {read:bool}
@@ -157,6 +158,9 @@ _ALPHA_EXPORT_RE = re.compile(
 # (target = rag|note). Status poll: GET /<token>/ingest/<id>.
 _INGEST_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ingest/?$")
 _INGEST_STATUS_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ingest/(\d+)/?$")
+# KIND IR PDF upload from the owner's PC (src/ir/inbox.py explains why the
+# PC fetches). POST /<token>/ir/upload, raw PDF body, X-IR-* headers.
+_IR_UPLOAD_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ir/upload/?$")
 
 # Each natural-language ask is a real Gemini spend, so reject floods
 # before they ever reach the bot. Single-owner dashboard → generous.
@@ -743,6 +747,84 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json({"id": rid, "target": target}, cors=True)
 
+    def _handle_ir_upload(self, token: str):
+        """Park one KIND IR PDF sent by the owner's PC script. Token-gated
+        like the extension ingest (the script carries only the token).
+        Nothing is learned here — the bot's 18:00 job does that — so this
+        costs ₩0 and a duplicate id is refused before any spend. Header
+        values are percent-encoded UTF-8 (HTTP headers are latin-1)."""
+        if not _TOKEN or not _eq(token, _TOKEN):
+            self._send_json({"error": "forbidden"}, 403)
+            return
+        from ..ir import inbox
+        try:
+            length = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > inbox.MAX_BYTES:
+            self._send_json({"error": f"크기 오류 ({length} bytes)"}, 400)
+            return
+        item_id = (self.headers.get("X-IR-Id") or "").strip()
+        if not inbox.valid_id(item_id):
+            self._send_json({"error": "X-IR-Id 형식 오류"}, 400)
+            return
+
+        def _h(name: str, cap: int) -> str:
+            return unquote(self.headers.get(name) or "").strip()[:cap]
+
+        meta = {
+            "company": _h("X-IR-Company", 100),
+            "date": _h("X-IR-Date", 20),
+            "title": _h("X-IR-Title", 200),
+            "file": _h("X-IR-File", 200),
+            "uploaded": datetime.now(timezone(timedelta(hours=9))).isoformat(
+                timespec="seconds"),
+        }
+        if inbox.known(_DATA_DIR, item_id):
+            # Drain the body so the client sees a clean response.
+            left = length
+            while left > 0:
+                chunk = self.rfile.read(min(65536, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+            self._send_json({"duplicate": True})
+            return
+        part = inbox.part_path(_DATA_DIR, item_id)
+        try:
+            left = length
+            first = b""
+            with open(part, "wb") as f:
+                while left > 0:
+                    chunk = self.rfile.read(min(65536, left))
+                    if not chunk:
+                        break
+                    if not first:
+                        first = chunk[:5]
+                    f.write(chunk)
+                    left -= len(chunk)
+                f.flush()
+                os.fsync(f.fileno())
+            if left > 0:
+                part.unlink(missing_ok=True)
+                self._send_json({"error": "업로드가 중간에 끊김"}, 400)
+                return
+            if not first.startswith(b"%PDF"):
+                part.unlink(missing_ok=True)
+                self._send_json({"error": "PDF가 아님"}, 400)
+                return
+            st = inbox.park(_DATA_DIR, item_id, part, meta)
+        except Exception as e:
+            log.exception("ir upload failed")
+            try:
+                part.unlink(missing_ok=True)
+            except Exception:
+                pass
+            self._send_json({"error": f"저장 실패: {e}"}, 500)
+            return
+        log.info("ir upload %s (%s) %s", item_id, meta["company"], st)
+        self._send_json({"ok": st == "ok", "duplicate": st == "duplicate"})
+
     def _handle_ingest_status(self, token: str, rid: int):
         """Poll one parked ingest's status/result (token-gated, CORS)."""
         if not _TOKEN or not _eq(token, _TOKEN):
@@ -859,6 +941,10 @@ class Handler(SimpleHTTPRequestHandler):
         ming = _INGEST_RE.match(self.path)
         if ming:
             self._handle_ingest_post(ming.group(1))
+            return
+        mir = _IR_UPLOAD_RE.match(self.path)
+        if mir:
+            self._handle_ir_upload(mir.group(1))
             return
         if not self._check_basic_auth():
             return

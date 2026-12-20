@@ -319,6 +319,8 @@ border:1px solid rgba(202,138,4,.4)}
 border:1px solid var(--border)}
 .cat-미분류{background:var(--panel);color:var(--muted);
 border:1px dashed var(--border)}
+.cat-IR{background:var(--panel);color:var(--accent);
+border:1px solid var(--accent)}
 [data-theme=dark] .cat-종목{color:#34d399}
 [data-theme=dark] .cat-산업{color:#22d3ee}
 [data-theme=dark] .cat-전략{color:#818cf8}
@@ -849,7 +851,7 @@ _INDEX_JS = r"""
   // 종류별 manual override: click the badge to cycle through all cats.
   // Optimistic update; POST locks it server-side so auto-reclassify
   // won't overwrite. Revert on failure.
-  var CATS = ['미분류','종목','산업','전략','투자론','스터디','반도체','AI','코인','공부','대학원','부동산','그외'];
+  var CATS = ['미분류','종목','IR','산업','전략','투자론','스터디','반도체','AI','코인','공부','대학원','부동산','그외'];
   function setCat(row, badge, cat){
     row.dataset.cat = cat;
     badge.textContent = cat;
@@ -1115,6 +1117,7 @@ def _render_index(token: str, notes: list[dict],
         "<button class='fbtn fcat active' data-cat='all'>전체</button>"
         "<button class='fbtn fcat' data-cat='미분류'>📥 미분류</button>"
         "<button class='fbtn fcat' data-cat='종목'>📈 종목</button>"
+        "<button class='fbtn fcat' data-cat='IR'>🎤 IR</button>"
         "<button class='fbtn fcat' data-cat='산업'>🏭 산업</button>"
         "<button class='fbtn fcat' data-cat='전략'>♟ 전략</button>"
         "<button class='fbtn fcat' data-cat='투자론'>📖 투자론</button>"

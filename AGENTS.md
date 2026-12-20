@@ -989,6 +989,27 @@ AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
   "판정 불가" (no result), `cancelled` excluded from the count · the
   playbook is the runner's per-run verdict summary, not strategist lessons.
 
+## 🎤 KIND IR → 노트「IR」+ RAG (`src/ir/`, 2026-12-20)
+
+Owner request: every KIND IR자료실 PDF, from 2026-12-21, learned daily
+at 18:00 KST into study notes (category 「IR」) AND RAG.
+- **KIND blocks cloud IPs** (2026-12-20: 403 from this cloud session, the
+  us-central1 VM and an asia-northeast3 test VM — even with a browser
+  UA; 200 from the owner's home PC). OpenDART has no 기업설명회 filings
+  (7 days of 공정공시 checked, 0). So the **owner's PC fetches**
+  (`scripts/kind_ir_fetch.ps1`, Windows Task Scheduler) and POSTs each PDF
+  to the dashboard `/<token>/ir/upload` (token-gated, no basic auth, raw
+  body streamed to disk — the dashboard is capped at 200 MB). Don't move
+  the fetch into the bot "to remove the PC dependency" without re-testing
+  KIND from that IP first.
+- `data/ir_inbox/{pending,done,failed}/<KIND id>.json|pdf`; the id makes a
+  re-upload a no-op before any spend. Job `ir_inbox_daily` (run_daily
+  18:00 KST) + an evening-boot catch-up; serial, 1500s per item; ok only
+  when note AND RAG both exist; 3 failed runs → `failed/`. One Telegram
+  summary per run, silent when nothing was parked. `/ir` status,
+  `/ir now` (paid). Only a note CREATED by this job is set to IR — a
+  dedup hit keeps the owner's own category.
+
 ## Study notes (`src/notes/`, 체화 channel)
 
 Separate subsystem from the main RAG archive/wiki — own vault
