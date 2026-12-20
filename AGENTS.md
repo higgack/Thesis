@@ -708,7 +708,10 @@ never closes (`notes/store.py` leaked one per call this way until fixed
   BOTH its filename matches a `meta.documents` source (i.e. already fully
   ingested — chunks + embeddings already in Chroma/meta.db, so the raw
   file is pure backup) AND its mtime is older than `FILES_RETENTION_DAYS`
-  (default 90). Never touches an unconfirmed/orphan/in-flight file. Added
+  (default 90; **VM `.env` sets 30 since 2026-12-20** — owner's call after
+  the disk filled mid-build and the deploy left the bot down; the same day
+  the unused `data/hf_cache` (1.1G, reranker/BGE both off) was deleted —
+  re-enabling either re-downloads it). Never touches an unconfirmed/orphan/in-flight file. Added
   2026-08-09 — this directory previously had NO retention at all, growing
   unbounded on every single ingest (unlike `data/wiki_history/`, which
   already had the 20-snapshot-per-topic cap below).
