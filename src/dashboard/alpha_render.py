@@ -370,6 +370,10 @@ _CAMP_PLAIN = {
                   "대 보면 실제보다 좋아 보일 수 있다 — 그래서 '탐색(과거)' 줄과 목록을 고정한 뒤의 '확인(이후)' 줄을 따로 본다.",
     "mention_market": "⑤ 와 같은 가설을 <b>내가 안 보는 상장사</b>로 다시 시험한다. ⑤ 의 가설은 내 종목을 보다 "
                       "세웠으므로 내 종목으로 확인하면 답을 보고 문제를 낸 셈이다 — 그래서 '유니버스 밖' 줄로 판정한다.",
+    "ir_events": "<b>IR(기업설명회)을 한 종목</b>이 그 뒤 더 올랐나를 본다. 날짜 = KIND IR자료실에 그 IR 이 "
+                 "올라온 날(집 PC 가 목록을 받아 온다, 2018년부터). 비교 대상은 <b>같은 날 IR 이 없던 IR 기업</b>"
+                 "(최근 30일 IR 없음, 날마다 20곳 고정 추첨) — 그래서 'IR 전체' 줄이 + 면 IR 자체가 효과가 있다는 뜻이다. "
+                 "IR 을 <b>알린</b> 공시일 기준은 ① 의 '분류:IR' 줄이다.",
 }
 # Campaigns that test a pre-written hypothesis: which rows judge it.
 _HYPO_ROWS = {"mention_contrarian": "확인(등록 후)", "mention_market": "유니버스 밖"}
@@ -445,16 +449,16 @@ def _camp_plain_html(c: dict) -> str:
 
 
 def _campaigns_html() -> str:
-    """①~⑦ event campaigns (~/alpha_campaigns/<name>)."""
+    """①~⑧ event campaigns (~/alpha_campaigns/<name>)."""
     from ..analysis import lab as L
     try:
         camps = L.campaigns()
     except Exception:
         log.exception("alpha campaigns failed")
-        return ("<h3>🎯 이벤트 캠페인 ①~⑦</h3>"
+        return ("<h3>🎯 이벤트 캠페인 ①~⑧</h3>"
                 "<div class='empty'>읽기 실패 (로그 확인)</div>")
-    marks = "①②③④⑤⑥⑦"
-    out = ["<h3>🎯 이벤트 캠페인 ①~⑦</h3><p class='help'>판정 기준 = 전체 대비 % (100bp = 1%) · "
+    marks = "①②③④⑤⑥⑦⑧"
+    out = ["<h3>🎯 이벤트 캠페인 ①~⑧</h3><p class='help'>판정 기준 = 전체 대비 % (100bp = 1%) · "
            "유의 = |t(겹침 보정)|≥3 · 날짜≥30 · 전반/후반 같은 부호 (러너 판정). "
            "기본은 유의 묶음만, 전체 행은 펼쳐 보기. " + _STRAT_NOTE + "</p>"]
     for i, c in enumerate(camps):

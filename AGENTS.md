@@ -1006,8 +1006,12 @@ Owner request: every KIND IR자료실 PDF, from 2026-12-21, learned daily
 at 18:00 KST into study notes (category 「IR」) AND RAG.
 - **KIND blocks cloud IPs** (2026-12-20: 403 from this cloud session, the
   us-central1 VM and an asia-northeast3 test VM — even with a browser
-  UA; 200 from the owner's home PC). OpenDART has no 기업설명회 filings
-  (7 days of 공정공시 checked, 0). So the **owner's PC fetches**
+  UA; 200 from the owner's home PC). OpenDART is not a substitute: it
+  carries only the 기업설명회 *announcement* (Stock's `dart_feed` classifies
+  it as category IR), never the IR materials. (2026-12-20 this line said
+  "OpenDART has no 기업설명회 filings" from a 7-day check of one 공시 type —
+  wrong; Stock reads them. Check a sibling repo before a "no data" claim.)
+  So the **owner's PC fetches**
   (`src/ir/kind_ir_fetch.ps1`, Windows Task Scheduler) and POSTs each PDF
   to the dashboard `/<token>/ir/upload` (token-gated, no basic auth, raw
   body streamed to disk — the dashboard is capped at 200 MB). Don't move
@@ -1020,6 +1024,19 @@ at 18:00 KST into study notes (category 「IR」) AND RAG.
   summary per run, silent when nothing was parked. `/ir` status,
   `/ir now` (paid). Only a note CREATED by this job is set to IR — a
   dedup hit keeps the owner's own category.
+- **Alpha ⑧ `ir_events`** (owner 2026-12-20 "IR 한 이후에 주가흐름"): the
+  same PC run also POSTs the list ROWS (KIND posting id, company id, date —
+  no PDF) to `/<token>/ir/list` → `src/ir/events.py` merges them into
+  `data/alpha/ir_events.csv` (keyed by `ir_seq`, `first_seen` = day we got
+  it). Once, it walks the list back month by month to 2018-01, 36 months per
+  run (`backfill_month.txt` / `backfill_done.txt` in the PC state dir). The
+  campaign itself lives in **Stock** `bot/alpha_events.py` `_ir_events`
+  (reads the host file like `mentions_daily.csv`); this repo only lists it
+  in `lab.CAMPAIGNS` + `_CAMP_PLAIN`. Its baseline is "same-day events of
+  the campaign", so it carries a CONTROL group (IR companies with no IR in
+  the last 30 days, 20/day by hash) — without it 「IR 전체」 is 0 by
+  construction. `code` = KIND company id + "0" (common share; verified on
+  HLB바이오스텝 278650 · 엑셈 205100) — Stock drops codes with no bars.
 
 ## Study notes (`src/notes/`, 체화 channel)
 

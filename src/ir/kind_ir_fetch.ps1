@@ -8,6 +8,10 @@
 #   2. every row has a direct PDF link /external/dst/irReference/<irSeq>/<file>
 #   3. new ones are downloaded and POSTed to the dashboard /<token>/ir/upload
 #   4. the bot learns them at 18:00 KST (note category IR + RAG)
+#   5. the list rows themselves (company id + date, no PDF) go to
+#      /<token>/ir/list for Alpha campaign 8 (price path after an IR);
+#      once, the list is also walked back month by month to 2018-01
+#      (backfill_month.txt = next month to fetch, backfill_done.txt = done)
 # The very first run only records what is already listed (no download), so
 # collection starts with items that appear AFTER setup.
 #
@@ -26,6 +30,10 @@ $FailFile = Join-Path $Dir "fails.txt"
 $Site = "https://kind.krx.co.kr"
 $Referer = "$Site/corpgeneral/irschedule.do?method=searchIRScheduleMain&gubun=iRMaterials"
 $MaxFails = 5
+$BackfillFloor = "2018-01"
+$BackfillMonthsPerRun = 36
+$MonthFile = Join-Path $Dir "backfill_month.txt"
+$DoneFile = Join-Path $Dir "backfill_done.txt"
 
 function Log([string]$m) {
     $line = "{0} {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $m
@@ -84,10 +92,7 @@ function Get-Pdf([string]$href, [string]$out) {
     return $false
 }
 
-function Fetch-List([int]$page) {
-    $kst = [DateTime]::UtcNow.AddHours(9)
-    $from = $kst.AddDays(-90).ToString("yyyy-MM-dd")
-    $to = $kst.AddDays(120).ToString("yyyy-MM-dd")
+function Fetch-List([int]$page, [string]$from, [string]$to) {
     $body = "method=searchIRMaterialsSub&forward=searchirmaterials_sub" +
         "&currentPageSize=100&pageIndex=$page&marketType=&searchCodeType=" +
         "&repIsuSrtCd=&searchCorpName=&title=&fromDate=$from&toDate=$to" +
@@ -109,6 +114,7 @@ function Parse-Rows([string]$html) {
     foreach ($c in ($chunks | Select-Object -Skip 1)) {
         $seq = [regex]::Match($c, "fnDetailView\('(\d+)'")
         if (-not $seq.Success) { continue }
+        $isur = [regex]::Match($c, "companysummary_open\('([0-9A-Za-z]+)'").Groups[1].Value
         $company = [regex]::Match($c, 'companysummary_open[^"]*"[^>]*>([^<]*)</a>').Groups[1].Value
         $title = [regex]::Match($c, 'fnDetailView[^"]*"[^>]*>([^<]*)</a>').Groups[1].Value
         $date = [regex]::Match($c, '(\d{4}-\d{2}-\d{2})').Groups[1].Value
@@ -117,11 +123,19 @@ function Parse-Rows([string]$html) {
             $h = [System.Net.WebUtility]::HtmlDecode($m.Groups[1].Value)
             if ($hrefs -notcontains $h) { $hrefs += $h }
         }
+        # A row with no attachment still counts as an IR event for the list.
+        $items += [pscustomobject]@{
+            Id = ""; Seq = $seq.Groups[1].Value; Isur = $isur
+            Company = [System.Net.WebUtility]::HtmlDecode($company).Trim()
+            Title = ""; Date = $date; Href = ""; File = ""
+        }
         $n = 0
         foreach ($h in $hrefs) {
             $n += 1
             $items += [pscustomobject]@{
                 Id      = "$($seq.Groups[1].Value)_$n"
+                Seq     = $seq.Groups[1].Value
+                Isur    = $isur
                 Company = [System.Net.WebUtility]::HtmlDecode($company).Trim()
                 Title   = [System.Net.WebUtility]::HtmlDecode($title).Trim()
                 Date    = $date
@@ -150,6 +164,67 @@ function Write-Fails($t) {
     Set-Content -Path $FailFile -Value $lines -Encoding ASCII
 }
 
+function Sync-List($rows) {
+    # One JSON object per IR posting (attachments collapse on Seq).
+    $bySeq = @{}
+    foreach ($r in $rows) {
+        if ($r.Seq -and $r.Isur -and $r.Date -and -not $bySeq.ContainsKey($r.Seq)) {
+            $bySeq[$r.Seq] = [ordered]@{ seq = $r.Seq; isur = $r.Isur; company = $r.Company; date = $r.Date }
+        }
+    }
+    if ($bySeq.Count -eq 0) { return 0 }
+    $json = ConvertTo-Json -InputObject @($bySeq.Values) -Compress
+    $tmp = Join-Path $Dir "list.json"
+    [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+    $resp = & curl.exe -s -m 120 -X POST "$Base/ir/list" `
+        -H "Content-Type: application/json" --data-binary "@$tmp"
+    $j = $null
+    try { $j = ($resp | Out-String) | ConvertFrom-Json } catch { }
+    if (-not ($j -and $j.ok)) { throw "list upload refused: $resp" }
+    return [int]$j.added
+}
+
+function Fetch-Range([string]$from, [string]$to) {
+    $rows = @()
+    for ($page = 1; $page -le 50; $page++) {
+        $got = @(Parse-Rows (Fetch-List $page $from $to))
+        $rows += $got
+        $posts = @($got | Where-Object { -not $_.Id })
+        if ($posts.Count -lt 100) { break }
+        Start-Sleep -Seconds 1
+    }
+    return $rows
+}
+
+function Run-Backfill {
+    # Walk the list back one calendar month per request range, newest first.
+    if (Test-Path $DoneFile) { return }
+    if (Test-Path $MonthFile) {
+        $m = [DateTime]::ParseExact((Get-Content $MonthFile -Raw).Trim(), "yyyy-MM", $null)
+    } else {
+        $k = [DateTime]::UtcNow.AddHours(9)
+        $m = (New-Object DateTime($k.Year, $k.Month, 1)).AddMonths(-3)
+    }
+    $floor = [DateTime]::ParseExact($BackfillFloor, "yyyy-MM", $null)
+    $added = 0; $months = 0
+    while ($months -lt $BackfillMonthsPerRun) {
+        if ($m -lt $floor) {
+            Set-Content -Path $DoneFile -Value "done $(Get-Date -Format s)" -Encoding ASCII
+            Log "backfill complete (back to $BackfillFloor)"
+            break
+        }
+        $from = $m.ToString("yyyy-MM-dd")
+        $to = $m.AddMonths(1).AddDays(-1).ToString("yyyy-MM-dd")
+        $rows = @(Fetch-Range $from $to)
+        $added += (Sync-List $rows)
+        $months += 1
+        $m = $m.AddMonths(-1)
+        Set-Content -Path $MonthFile -Value $m.ToString("yyyy-MM") -Encoding ASCII
+        Start-Sleep -Seconds 1
+    }
+    Log "backfill: $months months sent, $added new list rows, next $($m.ToString('yyyy-MM'))"
+}
+
 # ---------------------------------------------------------------- main
 try {
     $Base = (Get-Content (Join-Path $Dir "upload_url.txt") -Raw).Trim().TrimEnd("/")
@@ -157,20 +232,30 @@ try {
     $first = -not (Test-Path $SeenFile)
     if (-not $first) { foreach ($l in Get-Content $SeenFile) { if ($l) { $seen[$l.Trim()] = 1 } } }
 
-    $all = @()
+    $kst = [DateTime]::UtcNow.AddHours(9)
+    $from = $kst.AddDays(-90).ToString("yyyy-MM-dd")
+    $to = $kst.AddDays(120).ToString("yyyy-MM-dd")
+    $listed = @()
     for ($page = 1; $page -le 5; $page++) {
-        $rows = @(Parse-Rows (Fetch-List $page))
-        $all += $rows
+        $rows = @(Parse-Rows (Fetch-List $page $from $to))
+        $listed += $rows
+        $rows = @($rows | Where-Object { $_.Id })
         $newHere = @($rows | Where-Object { -not $seen.ContainsKey($_.Id) })
         # Stop paging once a page holds something already seen (or is short).
         if ($rows.Count -lt 100 -or $newHere.Count -lt $rows.Count -or $first) { break }
     }
+    $all = @($listed | Where-Object { $_.Id })
+    try {
+        $n = Sync-List $listed
+        if ($n -gt 0) { Log "list: $n new rows sent" }
+    } catch { Log "list sync failed: $($_.Exception.Message)" }
     if ($all.Count -eq 0) { Log "list parsed 0 rows -- page layout changed? nothing done"; exit 2 }
 
     if ($first -or $Baseline) {
         foreach ($it in $all) { $seen[$it.Id] = 1 }
         Set-Content -Path $SeenFile -Value ($seen.Keys | Sort-Object) -Encoding ASCII
         Log "baseline: $($all.Count) listed items marked as seen; new items from now on are uploaded"
+        try { Run-Backfill } catch { Log "backfill stopped: $($_.Exception.Message)" }
         exit 0
     }
 
@@ -218,6 +303,8 @@ try {
         Write-Fails $fails
     }
     Log "run done: listed $($all.Count), new $($new.Count), uploaded $ok, failed $bad"
+    # After the downloads, so a long backfill never delays today's PDFs.
+    try { Run-Backfill } catch { Log "backfill stopped: $($_.Exception.Message)" }
     exit 0
 } catch {
     Log "run failed: $($_.Exception.Message)"

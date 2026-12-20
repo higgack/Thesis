@@ -153,7 +153,7 @@ _VERSION_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/version/?$")
 # A fixed name list, never a path from the URL.
 _ALPHA_EXPORT_RE = re.compile(
     r"^/([A-Za-z0-9_\-]+)/alpha/export/"
-    r"(mentions_daily\.csv|coverage\.csv|checks\.json)$")
+    r"(mentions_daily\.csv|coverage\.csv|checks\.json|ir_events\.csv)$")
 # Browser-extension one-click ingest: POST /<token>/ingest {url,target}
 # (target = rag|note). Status poll: GET /<token>/ingest/<id>.
 _INGEST_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ingest/?$")
@@ -161,6 +161,9 @@ _INGEST_STATUS_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ingest/(\d+)/?$")
 # KIND IR PDF upload from the owner's PC (src/ir/inbox.py explains why the
 # PC fetches). POST /<token>/ir/upload, raw PDF body, X-IR-* headers.
 _IR_UPLOAD_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ir/upload/?$")
+# The IR materials LIST rows (company + date) for Alpha ⑧ — src/ir/events.py.
+# POST /<token>/ir/list, JSON array [{seq, isur, company, date}].
+_IR_LIST_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ir/list/?$")
 # The PC script itself, so the PC's launcher always runs the repo's latest
 # copy (a fix ships with a normal deploy, nothing to redo on the PC).
 _IR_SCRIPT_RE = re.compile(r"^/([A-Za-z0-9_\-]+)/ir/kind_ir_fetch\.ps1$")
@@ -847,6 +850,42 @@ class Handler(SimpleHTTPRequestHandler):
         log.info("ir upload %s (%s) %s", item_id, meta["company"], st)
         self._send_json({"ok": st == "ok", "duplicate": st == "duplicate"})
 
+    def _handle_ir_list(self, token: str):
+        """Merge KIND IR list rows from the owner's PC into
+        data/alpha/ir_events.csv (Alpha ⑧). Token-gated like the PDF
+        upload; ₩0; a re-sent row is a no-op (keyed by KIND's ir_seq)."""
+        if not _TOKEN or not _eq(token, _TOKEN):
+            self._send_json({"error": "forbidden"}, 403)
+            return
+        from ..ir import events
+        try:
+            length = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > events.MAX_BODY:
+            self._send_json({"error": f"크기 오류 ({length} bytes)"}, 400)
+            return
+        try:
+            rows = json.loads(self.rfile.read(length).decode("utf-8-sig"))
+        except (ValueError, UnicodeDecodeError):
+            self._send_json({"error": "JSON 아님"}, 400)
+            return
+        if isinstance(rows, dict):
+            rows = [rows]
+        if not isinstance(rows, list):
+            self._send_json({"error": "배열이 아님"}, 400)
+            return
+        try:
+            added, rejected, total = events.merge(_DATA_DIR, rows)
+        except Exception as e:
+            log.exception("ir list merge failed")
+            self._send_json({"error": f"저장 실패: {e}"}, 500)
+            return
+        if added or rejected:
+            log.info("ir list: +%d (rejected %d, total %d)", added, rejected, total)
+        self._send_json({"ok": True, "added": added, "rejected": rejected,
+                         "total": total})
+
     def _handle_ingest_status(self, token: str, rid: int):
         """Poll one parked ingest's status/result (token-gated, CORS)."""
         if not _TOKEN or not _eq(token, _TOKEN):
@@ -967,6 +1006,10 @@ class Handler(SimpleHTTPRequestHandler):
         mir = _IR_UPLOAD_RE.match(self.path)
         if mir:
             self._handle_ir_upload(mir.group(1))
+            return
+        mil = _IR_LIST_RE.match(self.path)
+        if mil:
+            self._handle_ir_list(mil.group(1))
             return
         if not self._check_basic_auth():
             return
