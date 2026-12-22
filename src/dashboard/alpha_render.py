@@ -298,7 +298,10 @@ def _strength(x: dict) -> str:
     """How far to trust one row, in words — same gates as the runner."""
     r = x["res"]
     if x.get("flagged"):
-        return "사건 날짜가 30일 미만이라 판단 보류"
+        # Stock alpha_events v6 (2026-12-23) names the reason, e.g.
+        # "겹치지 않는 20일 구간 6 < 30"; older results carry none.
+        why = str(x["res"].get("flag_reason") or "사건 날짜가 30일 미만")
+        return f"{why} — 판단 보류"
     if x.get("significant"):
         return "우연일 가능성 낮음(유의)"
     at = _abs_t(x)
@@ -332,22 +335,26 @@ def _camp_row(x: dict) -> str:
     if not _ok(x):
         why = _esc(x.get("reason") or "결과 없음")
         return (f"<tr><td class='name'>{_esc(x['name'])}</td>"
-                f"<td colspan='6'>— <span class='help'>({why})</span></td></tr>")
+                f"<td colspan='8'>— <span class='help'>({why})</span></td></tr>")
     t, tn = _cell(r.get("t_vs_base"), "{:+.2f}"), _cell(r.get("t_vs_base_naive"), "{:+.2f}")
+    q = _cell(r.get("q_bh"), "{:.2f}")
     period = (f"{r.get('sample_from') or '—'} ~ {r.get('sample_to') or '—'}")
-    flag = " <span class='help'>FLAGGED</span>" if x.get("flagged") else ""
+    flag = (f" <span class='help' title='{_esc(r.get('flag_reason') or '')}'>FLAGGED</span>"
+            if x.get("flagged") else "")
     return (f"<tr title='{_esc(_plain(x))}'><td class='name'>{_esc(x['name'])}{flag}</td>"
             f"<td>{_esc(_cell(r.get('h')))}</td>"
             f"<td><b>{_esc(_pct(r.get('vs_base_bp')))}</b></td>"
             f"<td>{_esc(t)} <span class='help'>({_esc(tn)})</span></td>"
+            f"<td>{_esc(q)}</td>"
             f"<td>{_esc(_cell(r.get('n_dates')))}</td>"
+            f"<td>{_esc(_cell(r.get('n_indep')))}</td>"
             f"<td>{_esc(_cell(r.get('n_events')))}</td>"
             f"<td>{_esc(period)}</td></tr>")
 
 
 _CAMP_HEAD = ("<div class='tw'><table><thead><tr><th class='name'>묶음</th>"
-              "<th>h(일)</th><th>전체 대비 %</th><th>t (보정 전)</th>"
-              "<th>날짜 수</th><th>사건 수</th><th>기간</th></tr></thead><tbody>")
+              "<th>h(일)</th><th>전체 대비 %</th><th>t (보정 전)</th><th>q</th>"
+              "<th>날짜 수</th><th>독립 구간</th><th>사건 수</th><th>기간</th></tr></thead><tbody>")
 
 # What each campaign compares, in plain words. Facts from the runner
 # (stock bot/alpha_events.py); one line each so a wrong line is easy to spot.
@@ -411,8 +418,11 @@ def _camp_plain_html(c: dict) -> str:
     intro = _CAMP_PLAIN.get(c["name"])
     if intro:
         li.append(f"<li>무엇을 보나: {intro}</li>")
-    li.append("<li>'전체 대비 %' = 같은 캠페인에서 <b>같은 날 산 모든 종목 평균</b>보다 몇 % 더(+)·덜(−) "
-              "올랐나. 시장 전체가 아니라 같은 캠페인 안의 비교다.</li>")
+    li.append("<li>'전체 대비 %' = 같은 캠페인에서 <b>같은 날 다른 사건으로 산 종목 평균</b>(그 묶음 "
+              "종목은 뺌)보다 몇 % 더(+)·덜(−) 올랐나. 시장 전체가 아니라 같은 캠페인 안의 비교다. "
+              "같은 날 다른 사건이 없으면 그날은 판정에서 빠진다.</li>")
+    li.append("<li>'독립 구간' = 서로 겹치지 않는 h일 구간 수(30 미만이면 FLAGGED). "
+              "'q' = 여러 묶음을 한꺼번에 시험한 걸 감안한 우연 확률(작을수록 믿을 만함).</li>")
     # Owner 2026-12-18: "왜 기간이 다 달라? 오늘이나 어제가 마지막이어야 하지 않아?"
     # sample_from/to are entry dates of events whose h-day exit bar already exists
     # (stock bot/alpha_events.py event_returns), so a longer h ends earlier.
@@ -442,7 +452,7 @@ def _camp_plain_html(c: dict) -> str:
             li.append("<li>지금까지 결론: 우연과 구별되는 차이 <b>없음</b>. 가장 큰 쪽도 "
                       f"{_esc(_plain(x))}</li>")
         else:
-            li.append("<li>지금까지 결론: 모든 줄이 사건 날짜 30일 미만이라 <b>판단 보류</b>"
+            li.append("<li>지금까지 결론: 모든 줄이 판정 날짜나 독립 구간 30 미만이라 <b>판단 보류</b>"
                       " — 숫자가 커 보여도 며칠치라 믿을 수 없다.</li>")
     return ("<details open><summary>💬 쉬운 해석</summary><ul class='chk plain'>"
             + "".join(li) + "</ul></details>")
@@ -459,7 +469,9 @@ def _campaigns_html() -> str:
                 "<div class='empty'>읽기 실패 (로그 확인)</div>")
     marks = "①②③④⑤⑥⑦⑧"
     out = ["<h3>🎯 이벤트 캠페인 ①~⑧</h3><p class='help'>판정 기준 = 전체 대비 % (100bp = 1%) · "
-           "유의 = |t(겹침 보정)|≥3 · 날짜≥30 · 전반/후반 같은 부호 (러너 판정). "
+           "유의 = |t(겹침 보정)|≥3 · 판정 날짜≥30 · 서로 겹치지 않는 h일 구간≥30 · "
+           "전반/후반 같은 부호 (러너 판정). 전체 대비 = 같은 날 다른 사건(그 묶음 종목 제외) "
+           "평균 대비. "
            "기본은 유의 묶음만, 전체 행은 펼쳐 보기. " + _STRAT_NOTE + "</p>"]
     for i, c in enumerate(camps):
         mk = marks[i] if i < len(marks) else ""
