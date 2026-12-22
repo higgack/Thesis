@@ -80,6 +80,11 @@ code{padding:1px 5px} pre{padding:10px 12px;overflow-x:auto;margin:6px 0}
 section h3{font-size:14.5px;margin:16px 0 6px;color:var(--heading)}
 details{margin-top:10px} summary{cursor:pointer;color:var(--accent);font-size:13.5px}
 pre.doc{white-space:pre-wrap;word-break:break-word;max-height:480px;overflow-y:auto}
+.flag{display:inline-block;font-size:11px;font-weight:600;color:var(--warning-text);
+border:1px solid var(--due);background:var(--panel-alt);border-radius:4px;padding:0 5px;
+margin-left:4px;white-space:nowrap}
+.flag-why{display:block;font-size:11px;color:var(--warning-text);font-weight:400}
+tr.flagged td.dim{opacity:.4}
 """
 
 
@@ -335,17 +340,29 @@ def _camp_row(x: dict) -> str:
     if not _ok(x):
         why = _esc(x.get("reason") or "결과 없음")
         return (f"<tr><td class='name'>{_esc(x['name'])}</td>"
-                f"<td colspan='8'>— <span class='help'>({why})</span></td></tr>")
+                f"<td colspan='9'>— <span class='help'>({why})</span></td></tr>")
     t, tn = _cell(r.get("t_vs_base"), "{:+.2f}"), _cell(r.get("t_vs_base_naive"), "{:+.2f}")
     q = _cell(r.get("q_bh"), "{:.2f}")
+    # Stock alpha_events v7 (#1497): size-matched comparison, domestic only.
+    # Reference column — the ⭐/FLAGGED verdict does not use it.
+    sz = _pct(r.get("vs_size_bp"))
+    if sz != "—":
+        sz += (f" <span class='help'>(t {_esc(_cell(r.get('t_vs_size'), '{:+.2f}'))}"
+               f" · {_esc(_cell(r.get('n_dates_size')))}일)</span>")
     period = (f"{r.get('sample_from') or '—'} ~ {r.get('sample_to') or '—'}")
-    flag = (f" <span class='help' title='{_esc(r.get('flag_reason') or '')}'>FLAGGED</span>"
-            if x.get("flagged") else "")
-    return (f"<tr title='{_esc(_plain(x))}'><td class='name'>{_esc(x['name'])}{flag}</td>"
+    # Owner 2026-12-23 (via Stock): FLAGGED rows went unnoticed — badge +
+    # reason on screen (phones show no tooltip) + dimmed numbers. Display only.
+    fl = bool(x.get("flagged"))
+    flag = (f" <span class='flag'>⚠ FLAGGED</span><span class='flag-why'>"
+            f"{_esc(r.get('flag_reason') or '사건 날짜가 30일 미만')}</span>" if fl else "")
+    cls = " class='flagged'" if fl else ""
+    return (f"<tr{cls} title='{_esc(_plain(x))}'>"
+            f"<td class='name'>{_esc(x['name'])}{flag}</td>"
             f"<td>{_esc(_cell(r.get('h')))}</td>"
-            f"<td><b>{_esc(_pct(r.get('vs_base_bp')))}</b></td>"
-            f"<td>{_esc(t)} <span class='help'>({_esc(tn)})</span></td>"
-            f"<td>{_esc(q)}</td>"
+            f"<td class='dim'><b>{_esc(_pct(r.get('vs_base_bp')))}</b></td>"
+            f"<td class='dim'>{_esc(t)} <span class='help'>({_esc(tn)})</span></td>"
+            f"<td class='dim'>{_esc(q)}</td>"
+            f"<td class='dim'>{sz}</td>"
             f"<td>{_esc(_cell(r.get('n_dates')))}</td>"
             f"<td>{_esc(_cell(r.get('n_indep')))}</td>"
             f"<td>{_esc(_cell(r.get('n_events')))}</td>"
@@ -354,7 +371,7 @@ def _camp_row(x: dict) -> str:
 
 _CAMP_HEAD = ("<div class='tw'><table><thead><tr><th class='name'>묶음</th>"
               "<th>h(일)</th><th>전체 대비 %</th><th>t (보정 전)</th><th>q</th>"
-              "<th>날짜 수</th><th>독립 구간</th><th>사건 수</th><th>기간</th></tr></thead><tbody>")
+              "<th>규모 맞춤</th><th>날짜 수</th><th>독립 구간</th><th>사건 수</th><th>기간</th></tr></thead><tbody>")
 
 # What each campaign compares, in plain words. Facts from the runner
 # (stock bot/alpha_events.py); one line each so a wrong line is easy to spot.
@@ -423,6 +440,10 @@ def _camp_plain_html(c: dict) -> str:
               "같은 날 다른 사건이 없으면 그날은 판정에서 빠진다.</li>")
     li.append("<li>'독립 구간' = 서로 겹치지 않는 h일 구간 수(30 미만이면 FLAGGED). "
               "'q' = 여러 묶음을 한꺼번에 시험한 걸 감안한 우연 확률(작을수록 믿을 만함).</li>")
+    li.append("<li><span class='flag'>⚠ FLAGGED</span> = 표본(판정 날짜 또는 서로 겹치지 않는 "
+              "구간)이 30개 미만이라 아직 판단하지 않음. 수치가 커도 우연일 수 있다(그 줄 숫자는 흐리게 표시).</li>")
+    li.append("<li>'규모 맞춤' = 같은 날·같은 시총 5분위 다른 사건 대비(국내만, 괄호는 t · 날짜 수). "
+              "'전체 대비'와 방향이 같으면 소형주 쏠림으로 설명되지 않는다. 판정(⭐) 조건은 아니다.</li>")
     # Owner 2026-12-18: "왜 기간이 다 달라? 오늘이나 어제가 마지막이어야 하지 않아?"
     # sample_from/to are entry dates of events whose h-day exit bar already exists
     # (stock bot/alpha_events.py event_returns), so a longer h ends earlier.
@@ -471,7 +492,7 @@ def _campaigns_html() -> str:
     out = ["<h3>🎯 이벤트 캠페인 ①~⑧</h3><p class='help'>판정 기준 = 전체 대비 % (100bp = 1%) · "
            "유의 = |t(겹침 보정)|≥3 · 판정 날짜≥30 · 서로 겹치지 않는 h일 구간≥30 · "
            "전반/후반 같은 부호 (러너 판정). 전체 대비 = 같은 날 다른 사건(그 묶음 종목 제외) "
-           "평균 대비. "
+           "평균 대비. 규모 맞춤 = 같은 날·같은 시총 5분위 다른 사건 대비(국내만, 참고 칸 — 판정 조건 아님). "
            "기본은 유의 묶음만, 전체 행은 펼쳐 보기. " + _STRAT_NOTE + "</p>"]
     for i, c in enumerate(camps):
         mk = marks[i] if i < len(marks) else ""
@@ -490,8 +511,10 @@ def _campaigns_html() -> str:
             out.append(_CAMP_HEAD + "".join(_camp_row(x) for x in c["sig_rows"])
                        + "</tbody></table></div>")
         else:
+            fn = c['flagged_n']
             out.append(f"<div class='help'>유의 묶음 없음 (총 {c['total']}행 · "
-                       f"FLAGGED {c['flagged_n']}행)</div>")
+                       + (f"<span class='flag'>⚠ FLAGGED {fn}행</span>" if fn else "FLAGGED 0행")
+                       + ")</div>")
         if c["rows"]:
             out.append(f"<details><summary>전체 {c['total']}행</summary>"
                        + _CAMP_HEAD + "".join(_camp_row(x) for x in c["rows"])
