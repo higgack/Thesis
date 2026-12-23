@@ -831,6 +831,97 @@ def edge_by_id(edge_id) -> dict | None:
     return dict(r) if r else None
 
 
+# Entity-name index for context_for (2026-12-23). The old query ran
+# REPLACE(LOWER(..)) LIKE over every edge, both columns, per token, on
+# EVERY Q&A — 3.3s on a 1M-edge synthetic graph. Distinct entity names
+# are far fewer than edges, so the substring match runs over them in a
+# private in-memory SQLite db, and the edges come back through the src/dst
+# indexes. Kept fresh incrementally by edge id; the boot sweeps rewrite
+# names in place (UPDATE, ids unchanged), so it is also rebuilt in full
+# every _NAME_FULL_SEC. A stale name only costs an empty lookup.
+import threading as _threading
+import time as _time
+
+_NAME_LOCK = _threading.Lock()
+_NAME_DB: sqlite3.Connection | None = None
+_NAME_STATE = {"last_id": 0, "built": 0.0}
+_NAME_FULL_SEC = 3600
+_IN_CHUNK = 400
+
+
+def _name_db_refresh(c: sqlite3.Connection) -> sqlite3.Connection:
+    """Bring the in-memory name table up to date. Caller holds _NAME_LOCK."""
+    global _NAME_DB
+    now = _time.time()
+    if _NAME_DB is None or now - _NAME_STATE["built"] > _NAME_FULL_SEC:
+        db = sqlite3.connect(":memory:", check_same_thread=False)
+        db.execute("CREATE TABLE names(name TEXT PRIMARY KEY, nk TEXT)")
+        top = c.execute("SELECT COALESCE(MAX(id),0) FROM edges").fetchone()[0]
+        db.executemany(
+            "INSERT OR IGNORE INTO names VALUES(?, REPLACE(LOWER(?),' ',''))",
+            ((r[0], r[0]) for r in c.execute(
+                "SELECT src FROM edges WHERE id<=? UNION "
+                "SELECT dst FROM edges WHERE id<=?", (top, top))))
+        db.commit()
+        _NAME_DB = db
+        _NAME_STATE.update(last_id=top, built=now)
+        return db
+    rows = c.execute(
+        "SELECT id,src,dst FROM edges WHERE id>? ORDER BY id",
+        (_NAME_STATE["last_id"],)).fetchall()
+    if rows:
+        _NAME_DB.executemany(
+            "INSERT OR IGNORE INTO names VALUES(?, REPLACE(LOWER(?),' ',''))",
+            [(n, n) for r in rows for n in (r[1], r[2])])
+        _NAME_DB.commit()
+        _NAME_STATE["last_id"] = rows[-1][0]
+    return _NAME_DB
+
+
+def _context_for_scan(c, toks: list[str], limit: int) -> list[dict]:
+    """The original full-scan query — the fallback if the index fails."""
+    clause = " OR ".join(
+        ["REPLACE(LOWER(src),' ','') LIKE ? "
+         "OR REPLACE(LOWER(dst),' ','') LIKE ?"] * len(toks))
+    params: list = []
+    for t in toks:
+        s = "%" + t.lower().replace(" ", "") + "%"
+        params += [s, s]
+    params.append(int(limit))
+    rows = c.execute(
+        f"SELECT src,rel,dst,confidence FROM edges WHERE ({clause}) "
+        "AND confidence >= 0.6 ORDER BY confidence DESC LIMIT ?",
+        params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _context_for_indexed(c, toks: list[str], limit: int) -> list[dict]:
+    with _NAME_LOCK:
+        db = _name_db_refresh(c)
+        clause = " OR ".join(["nk LIKE ?"] * len(toks))
+        names = [r[0] for r in db.execute(
+            f"SELECT name FROM names WHERE {clause}",
+            ["%" + t.lower().replace(" ", "") + "%" for t in toks])]
+    if not names:
+        return []
+    # Same rows as the scan: conf >= 0.6, src OR dst matched, best first.
+    # Each chunk returns its own top `limit`, so the merged top is exact.
+    found: dict[int, tuple] = {}
+    for i in range(0, len(names), _IN_CHUNK):
+        part = names[i:i + _IN_CHUNK]
+        qs = ",".join("?" * len(part))
+        for col in ("src", "dst"):
+            for r in c.execute(
+                    f"SELECT id,src,rel,dst,confidence FROM edges "
+                    f"WHERE {col} IN ({qs}) AND confidence >= 0.6 "
+                    f"ORDER BY confidence DESC LIMIT ?",
+                    (*part, int(limit))):
+                found[r[0]] = r
+    best = sorted(found.values(), key=lambda r: (-r[4], r[0]))[:int(limit)]
+    return [{"src": r[1], "rel": r[2], "dst": r[3], "confidence": r[4]}
+            for r in best]
+
+
 def context_for(query: str, limit: int = 12) -> list[dict]:
     """High-confidence edges whose subject/object overlaps the query's
     tokens — injected into answers so the LLM sees relevant relationships.
@@ -845,23 +936,16 @@ def context_for(query: str, limit: int = 12) -> list[dict]:
     toks = [t for t in _TOK_RE.findall(query or "") if len(t) >= 2][:8]
     if not toks:
         return []
-    clause = " OR ".join(
-        ["REPLACE(LOWER(src),' ','') LIKE ? "
-         "OR REPLACE(LOWER(dst),' ','') LIKE ?"] * len(toks))
-    params: list = []
-    for t in toks:
-        s = "%" + t.lower().replace(" ", "") + "%"
-        params += [s, s]
-    params.append(int(limit))
-    with _conn() as c:
+    with _rconn() as c:
         try:
-            rows = c.execute(
-                f"SELECT src,rel,dst,confidence FROM edges WHERE ({clause}) "
-                "AND confidence >= 0.6 ORDER BY confidence DESC LIMIT ?",
-                params).fetchall()
+            return _context_for_indexed(c, toks, limit)
+        except Exception:
+            log.warning("kg context_for index failed — full scan",
+                        exc_info=True)
+        try:
+            return _context_for_scan(c, toks, limit)
         except sqlite3.OperationalError:
             return []
-    return [dict(r) for r in rows]
 
 
 def stats() -> dict:

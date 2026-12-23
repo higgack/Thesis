@@ -222,9 +222,46 @@ async def _summarize_partials(title: str, parts: list[str]) -> list[str]:
     return list(await asyncio.gather(*[_one(p) for p in parts]))
 
 
+_SUMMARY_FIELD_RE = re.compile(r'"summary"\s*:\s*"')
+
+
+def _salvage_summary(resp: str) -> str:
+    """Pull the summary text out of a reply whose JSON did not parse —
+    cut off at the output cap (no closing brace) or broken by a bare
+    quote inside the text. Paying a second full summary call for that
+    is the double charge this avoids (2026-12-23). The closing quote is
+    the first one followed by `,` or `}`; with none, the text runs to
+    the end (a truncated reply — the fallback call would hit the same
+    cap). '' when nothing usable is there."""
+    m = _SUMMARY_FIELD_RE.search(resp or "")
+    if not m:
+        return ""
+    rest = resp[m.end():]
+    end = len(rest)
+    i = 0
+    while i < len(rest):
+        ch = rest[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"' and re.match(r'\s*[,}]', rest[i + 1:]):
+            end = i
+            break
+        i += 1
+    raw = rest[:end]
+    try:
+        text = json.loads('"' + raw.replace('"', '\\"').replace('\\\\"', '\\"') + '"')
+    except Exception:
+        text = (raw.replace("\\n", "\n").replace('\\"', '"')
+                .replace("\\t", " "))
+    text = text.strip()
+    return text if len(text) >= 80 else ""
+
+
 async def _combined_call(title: str, body: str, doc_type: str) -> tuple[str, dict]:
     """One Lite call returning {summary, company, tags, report_date}.
     Falls back to summary-only on JSON parse failure."""
+    resp = ""
     try:
         with _cost.stage("summary_meta"):
             resp = await complete(
@@ -254,10 +291,22 @@ async def _combined_call(title: str, body: str, doc_type: str) -> tuple[str, dic
             }
             if summary:
                 return summary, metadata
+            reason = "empty summary field"
+        else:
+            reason = "no JSON object"
     except Exception as e:
-        log.warning("combined summarize+extract failed: %s", e)
-    # Fallback — single old-style summarize call
-    return await _summarize_one(title, body), {}
+        reason = f"{type(e).__name__}: {e}"
+    salvaged = _salvage_summary(resp)
+    if salvaged:
+        log.warning("combined summarize: %s — summary salvaged (%d chars), "
+                    "no second call", reason, len(salvaged))
+        return salvaged, {}
+    log.warning("combined summarize: %s — paying a second summary call",
+                reason)
+    # Fallback — single old-style summarize call. Its own cost stage so
+    # /cost shows how often this double charge happens.
+    with _cost.stage("summary_retry"):
+        return await _summarize_one(title, body), {}
 
 
 async def _extract_metadata_only(title: str, body: str, doc_type: str) -> dict:

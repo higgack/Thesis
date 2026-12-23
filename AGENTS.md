@@ -694,6 +694,20 @@ skip the hourly job.
   until 2026-12-23), `alpha/signals.db`, `alpha/ir_events.csv`. A new
   persistent file under `data/` must be added there.
 
+- **The retry queue is written by a background thread** (2026-12-23,
+  `_persist_retry_queue` → `retry-queue-writer`): the caller only takes a
+  shallow snapshot; bursts coalesce; a sequence number keeps an older
+  snapshot from overwriting a newer one. **Any path that ends the process
+  must call `_flush_retry_queue()` first** — `os._exit` skips the atexit
+  flush (both existing `_exit` sites do).
+- **/failed keeps 200 rows but no longer deletes the excess** (2026-12-23):
+  `_trim_failed` moves it to `data/failed_overflow.json` (cap 3000) and
+  `_refill_failed` brings it back as rows are handled. `/failed_clear`
+  ignores only what was shown. Checks that must see every parked item
+  (orphan scan, raw-file prune, repeat-URL) read `_failed_all()`.
+- **Approved pending-Pro questions are persisted** (`pending_pro_run.json`);
+  a popped one counts as started (not re-run after a restart).
+
 All state files use `_atomic_write_json` (tmp→fsync→rename) + `.bak` load
 fallback. Live ingest entry points call `_enqueue_with_inflight` before
 the pipeline and `_finish_inflight(done/retry)` after (mid-kill
@@ -1146,6 +1160,11 @@ other project modules into it beyond `config` and lazy `kg_ignore`.
   skip and the change would never apply. That is exactly the failure
   that hid the 투자자 stoplist entry for two deploys. Any future guard
   has to key on the STOPLIST/ALIAS contents too, not just edge counts.
+- **`context_for` (every Q&A) matches names, not edges** (2026-12-23): an
+  in-memory SQLite table of distinct entity names (incremental by edge id,
+  full rebuild hourly, ~67 bytes/name) is LIKE-matched, then edges come
+  back via the src/dst indexes. Same rows as the old full scan (verified on
+  a 1M-edge synthetic graph: 3.2s → 0.06s); the scan stays as fallback.
 - **Hub-entity view**: `top_entities()` is already the "important nodes"
   query (`GROUP BY entity ORDER BY count DESC`) — don't reinvent this.
 
@@ -1341,6 +1360,11 @@ Account `01A847-50A403-149C08` ("결제계정-2"), $300 / 90 days. Projects
     stock bots also embed. **Fixed 2026-12-05:** `embed.py` now records
     that count (one priced row per call). `cost.py` now uses FX 1,343 and
     a cached-input rate of 0.10, which is Vertex's 2.5 rate (it was 0.25).
+  - **Stage `summary_retry`** (2026-12-23) = the second summary call
+    paid when the combined summary+metadata JSON fails. A reply whose
+    summary text can be salvaged (`_salvage_summary`) no longer pays it;
+    the log says which happened. Read its share in `/cost` before
+    changing the combined prompt.
   - `calls.detail` (2026-12-05) splits a purpose into stages via
     `cost.stage()`: ingest → `ocr_page`, `ocr_image`, `video`, `summary`,
     `summary_meta`, `meta`, `embed`. Purposes are unchanged, so /cost and

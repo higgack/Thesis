@@ -223,14 +223,50 @@ _RETRY_LIVE = {"heavy": 0, "light": 0}
 
 def _retry_key(item: dict) -> str | None:
     """Identity of a queued work item. Same shape the boot-time loader
-    uses to collapse duplicates, so the two cannot disagree."""
+    uses to collapse duplicates, so the two cannot disagree.
+
+    File NAME comes first on purpose: the orphan scan does not look at the
+    queue, so a Telegram doc already queued and its data/files/ copy found
+    as an orphan (local_file, no file_unique_id) must collapse by name.
+    Text used to be keyed on its first 60 chars, which merged different
+    posts sharing a channel header — now the whole text's hash."""
+    if item.get("text") and not (item.get("file_name") or item.get("path")
+                                 or item.get("url")):
+        # Memoised on the item: bulk paths (/failed retry-all into a
+        # long queue) would otherwise hash every queued text per enqueue.
+        tk = item.get("_tk")
+        if not tk:
+            import hashlib
+            tk = "text:" + hashlib.sha1(
+                item["text"].encode("utf-8", "replace")).hexdigest()
+            item["_tk"] = tk
+        return tk
     return (
         item.get("file_name")
         or item.get("path")
         or item.get("url")
-        or (item.get("text", "")[:60] if item.get("text") else None)
         or item.get("file_unique_id")
     )
+
+
+def _retry_is_dup(item: dict, index: dict) -> bool:
+    """Is `item` already represented in `index` (key → set of
+    file_unique_ids seen under it, None for items without one)? Two items
+    with DIFFERENT Telegram file ids are different files even when the
+    name matches (a broker's daily 'Daily.pdf'); an item without an id
+    still collapses into any same-named one (the orphan-copy case)."""
+    key = _retry_key(item)
+    if not key or key not in index:
+        return False
+    uid = item.get("file_unique_id")
+    seen = index[key]
+    return uid is None or uid in seen or None in seen
+
+
+def _retry_index_add(item: dict, index: dict) -> None:
+    key = _retry_key(item)
+    if key:
+        index.setdefault(key, set()).add(item.get("file_unique_id"))
 
 
 def _retry_enqueue(item: dict) -> bool:
@@ -243,9 +279,12 @@ def _retry_enqueue(item: dict) -> bool:
     embeddings of the same PDF, occupying most of a lane while other
     work waited. Returns False when the item was already there.
     """
-    key = _retry_key(item)
-    if key and any(_retry_key(it) == key for it in _INGEST_RETRY_QUEUE):
-        log.info("retry enqueue skipped — already queued: %s", str(key)[:100])
+    index: dict = {}
+    for it in _INGEST_RETRY_QUEUE:
+        _retry_index_add(it, index)
+    if _retry_is_dup(item, index):
+        log.info("retry enqueue skipped — already queued: %s",
+                 str(_retry_key(item))[:100])
         return False
     _INGEST_RETRY_QUEUE.append(item)
     return True
@@ -838,8 +877,7 @@ async def _recover_stuck_ingests(ctx: "ContextTypes.DEFAULT_TYPE",
         except Exception:
             log.exception("stuck recovery: queue drain failed")
     _INGEST_RETRY_QUEUE.clear()
-    if len(_INGEST_FAILED) > _FAILED_MAX:
-        del _INGEST_FAILED[: len(_INGEST_FAILED) - _FAILED_MAX]
+    _trim_failed()
     try:
         _persist_retry_queue()
         _persist_failed_log()
@@ -868,6 +906,7 @@ async def _recover_stuck_ingests(ctx: "ContextTypes.DEFAULT_TYPE",
     async def _exit_for_restart():
         await asyncio.sleep(1.5)   # let the Telegram POST flush
         log.warning("stuck ingest recovery — exiting for container restart")
+        _flush_retry_queue()
         import os as _os
         _os._exit(0)
     asyncio.create_task(_exit_for_restart())
@@ -980,6 +1019,13 @@ def _run_memory_cleanup(reason: str = "scheduled") -> float:
 # Persist these two so a hang/restart doesn't lose state.
 _RETRY_QUEUE_PATH = config.DATA_DIR / "retry_queue.json"
 _FAILED_LOG_PATH = config.DATA_DIR / "failed_log.json"
+# Entries pushed out of /failed by the _FAILED_MAX cap (2026-12-23). They
+# used to be deleted with their 🔁 payload — a /queue_to_failed or stuck
+# recovery of a big queue silently lost everything past 200. Now they wait
+# here and flow back as /failed frees up (_refill_failed). Oldest-first.
+_FAILED_OVERFLOW_PATH = config.DATA_DIR / "failed_overflow.json"
+_FAILED_OVERFLOW: list[dict] = []
+_FAILED_OVERFLOW_MAX = 3000
 _HISTORY_PATH = config.DATA_DIR / "chat_history.json"
 # Liveness heartbeat: a JobQueue tick stamps this file with the current
 # epoch every 60 s. It runs on the asyncio loop, so a wedged loop (hung
@@ -1016,7 +1062,7 @@ def _load_persisted_state() -> None:
     try:
         data = _load_json_with_recovery(_RETRY_QUEUE_PATH)
         if isinstance(data, list):
-                seen: set[str] = set()
+                seen: dict = {}
                 deduped: list[dict] = []
                 dropped_unsupported = 0
                 dropped_already_learned = 0
@@ -1040,19 +1086,12 @@ def _load_persisted_state() -> None:
                         if fname and fname in _already_learned:
                             dropped_already_learned += 1
                             continue
-                    key = (
-                        item.get("file_name")
-                        or item.get("path")
-                        or item.get("url")
-                        or (item.get("text", "")[:60] if item.get("text") else None)
-                        or item.get("file_unique_id")
-                    )
-                    if not key:
+                    if not _retry_key(item):
                         deduped.append(item)
                         continue
-                    if key in seen:
+                    if _retry_is_dup(item, seen):
                         continue
-                    seen.add(key)
+                    _retry_index_add(item, seen)
                     # Restart-time recovery: any item that was being
                     # processed when the bot stopped still has an
                     # in_flight_ts mark. Clear it so the next retry
@@ -1078,10 +1117,24 @@ def _load_persisted_state() -> None:
     try:
         data = _load_json_with_recovery(_FAILED_LOG_PATH)
         if isinstance(data, list):
-            _INGEST_FAILED.extend(data[-_FAILED_MAX:])
+            _INGEST_FAILED.extend(data)
             log.info("restored %d failed entries", len(_INGEST_FAILED))
     except Exception:
         log.exception("failed log load failed")
+    try:
+        if _FAILED_OVERFLOW_PATH.exists():
+            data = _load_json_with_recovery(_FAILED_OVERFLOW_PATH)
+            if isinstance(data, list):
+                _FAILED_OVERFLOW.extend(data)
+                log.info("restored %d failed overflow entries",
+                         len(_FAILED_OVERFLOW))
+        if len(_INGEST_FAILED) > _FAILED_MAX:
+            # An over-cap log spills instead of being cut; rewrite it so
+            # the spilled rows don't load (and spill) again next boot.
+            _trim_failed()
+            _persist_failed_log()
+    except Exception:
+        log.exception("failed overflow load failed")
     try:
         data = _load_json_with_recovery(_HISTORY_PATH)
         if isinstance(data, dict):
@@ -1161,7 +1214,7 @@ def _scan_orphan_files() -> list[Path]:
     # this guard the periodic orphan scan re-enqueues every /failed
     # item every hour, creating an infinite loop with
     # _MAX_RETRY_ATTEMPTS=1 (enqueue → fail → /failed → re-enqueue).
-    for entry in _INGEST_FAILED:
+    for entry in _failed_all():
         payload = entry.get("retry") or {}
         name = payload.get("file_name")
         if not name and payload.get("path"):
@@ -1268,7 +1321,7 @@ def _prune_old_ingested_files() -> list[str]:
     for item in list(_INGEST_RETRY_QUEUE):
         busy.add(Path(item.get("path") or "").name)
         busy.add(Path(item.get("file_name") or "").name)
-    for entry in list(_INGEST_FAILED):
+    for entry in _failed_all():
         pay = entry.get("retry") or {}
         busy.add(Path(pay.get("path") or "").name)
         busy.add(Path(pay.get("file_name") or "").name)
@@ -1524,11 +1577,83 @@ async def _periodic_orphan_scan(ctx) -> None:
         log.exception("periodic orphan scan failed")
 
 
+# Retry-queue writes go through one background writer (2026-12-23). Every
+# live ingest persisted the WHOLE queue twice (enqueue + finish) and every
+# retry pop/done once more — json.dumps of a queue that can hold thousands
+# of items plus an fsync, all on the event loop. Now the caller only takes
+# a shallow snapshot (cheap, so the order of changes is kept) and the
+# writer thread serialises + fsyncs the newest one; bursts coalesce into
+# one write. The sequence number stops an older snapshot from landing on
+# top of a newer one. Paths that end the process call
+# _flush_retry_queue() (synchronous) — os._exit skips atexit.
+import atexit as _atexit
+import threading as _rq_threading
+
+_RQ_LOCK = _rq_threading.Lock()         # guards _RQ_STATE
+_RQ_WRITE_LOCK = _rq_threading.Lock()   # one file write at a time
+_RQ_EVENT = _rq_threading.Event()
+_RQ_STATE: dict = {"seq": 0, "pending": None, "written": 0, "thread": None}
+
+
+def _rq_snapshot() -> tuple[int, list]:
+    # Copy under the lock so a later seq always means a later snapshot.
+    with _RQ_LOCK:
+        snap = [dict(it) for it in _INGEST_RETRY_QUEUE]
+        _RQ_STATE["seq"] += 1
+        return _RQ_STATE["seq"], snap
+
+
+def _rq_write(seq: int, snap: list) -> None:
+    with _RQ_WRITE_LOCK:
+        if seq <= _RQ_STATE["written"]:
+            return          # a newer snapshot is already on disk
+        _atomic_write_json(_RETRY_QUEUE_PATH, snap)
+        _RQ_STATE["written"] = seq
+
+
+def _rq_writer() -> None:
+    while True:
+        _RQ_EVENT.wait()
+        _RQ_EVENT.clear()
+        with _RQ_LOCK:
+            job, _RQ_STATE["pending"] = _RQ_STATE["pending"], None
+        if job is None:
+            continue
+        try:
+            _rq_write(*job)
+        except Exception:
+            log.exception("retry queue persist failed")
+
+
 def _persist_retry_queue() -> None:
     try:
-        _atomic_write_json(_RETRY_QUEUE_PATH, _INGEST_RETRY_QUEUE)
+        job = _rq_snapshot()
     except Exception:
-        log.exception("retry queue persist failed")
+        log.exception("retry queue snapshot failed")
+        return
+    with _RQ_LOCK:
+        _RQ_STATE["pending"] = job
+        t = _RQ_STATE["thread"]
+        if t is None or not t.is_alive():
+            t = _rq_threading.Thread(target=_rq_writer, name="retry-queue-writer",
+                                     daemon=True)
+            _RQ_STATE["thread"] = t
+            t.start()
+    _RQ_EVENT.set()
+
+
+def _flush_retry_queue() -> None:
+    """Write the current queue NOW, on the caller's thread. For paths
+    that end the process (os._exit, interpreter exit)."""
+    try:
+        with _RQ_LOCK:
+            _RQ_STATE["pending"] = None
+        _rq_write(*_rq_snapshot())
+    except Exception:
+        log.exception("retry queue flush failed")
+
+
+_atexit.register(_flush_retry_queue)
 
 
 def _persist_chat_history() -> None:
@@ -1583,6 +1708,48 @@ def _persist_failed_log() -> None:
         _atomic_write_json(_FAILED_LOG_PATH, _INGEST_FAILED)
     except Exception:
         log.exception("failed log persist failed")
+
+
+def _persist_failed_overflow() -> None:
+    try:
+        _atomic_write_json(_FAILED_OVERFLOW_PATH, _FAILED_OVERFLOW)
+    except Exception:
+        log.exception("failed overflow persist failed")
+
+
+def _trim_failed() -> None:
+    """Keep /failed at _FAILED_MAX; the oldest excess goes to the overflow
+    list instead of being deleted. Callers persist /failed themselves."""
+    extra = len(_INGEST_FAILED) - _FAILED_MAX
+    if extra <= 0:
+        return
+    _FAILED_OVERFLOW.extend(_INGEST_FAILED[:extra])
+    del _INGEST_FAILED[:extra]
+    over = len(_FAILED_OVERFLOW) - _FAILED_OVERFLOW_MAX
+    if over > 0:
+        log.warning("failed overflow full: dropping %d oldest entries", over)
+        del _FAILED_OVERFLOW[:over]
+    _persist_failed_overflow()
+
+
+def _refill_failed() -> int:
+    """Bring overflow entries back while /failed has room — the most
+    recently pushed-out first, placed as the oldest rows. Returns count."""
+    room = _FAILED_MAX - len(_INGEST_FAILED)
+    if room <= 0 or not _FAILED_OVERFLOW:
+        return 0
+    take = _FAILED_OVERFLOW[-room:]
+    del _FAILED_OVERFLOW[-room:]
+    _INGEST_FAILED[0:0] = take
+    _persist_failed_overflow()
+    _persist_failed_log()
+    return len(take)
+
+
+def _failed_all() -> list[dict]:
+    """/failed plus overflow — for checks that must know every parked
+    item (orphan scan, raw-file prune, repeat-URL short-circuit)."""
+    return list(_INGEST_FAILED) + list(_FAILED_OVERFLOW)
 
 URL_RE = re.compile(r"https?://[^\s\)\]<>\"']+")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^\s\)]+)\)")
@@ -2198,13 +2365,14 @@ Gemini 2.5 Pro 강제 사용. 기본 답변은 Flash, /deep 만 Pro (비용 ~4�
 <b>/failed</b>
 실패 큐 카드뷰. 각 행 [🔁 재시도] / [🗑 영구 무시] 버튼.
 [🔁] 즉시 재시도 · [🗑] URL/filename 을 ignored 등록 (재인입 차단).
-크기순 정렬.
+크기순 정렬. 200건 초과분은 지우지 않고 보관했다가 자리가 나면 올라옴.
 
 <b>/failed_retry</b>
 실패 큐 전체 한번에 재시도.
 
 <b>/failed_clear</b>
 실패 큐 전체 영구 무시 — [🗑] 일괄. 되돌리려면 /unignore.
+보관 중이던 초과분은 무시되지 않고 /failed 로 올라와 따로 확인.
 
 <b>/unignore &lt;url|조각&gt;</b>
 영구 무시 해제 — /failed_clear · [🗑] 의 역연산. 조각만 넣어도 부분일치로
@@ -4651,6 +4819,7 @@ def _failed_drop_one(idx: int, fp: str | None = None) -> str:
 def _failed_retry_all(chat_id: int) -> str:
     """Move every failed entry that has a saved retry_payload back into
     the auto-retry queue. Returns the user-facing summary message."""
+    _refill_failed()
     retried = 0
     already = 0
     kept: list[dict] = []
@@ -4746,7 +4915,11 @@ async def _refresh_retry_progress(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 def _failed_clear_all() -> str:
     """Clear the failure log AND mark every cleared item as
     permanently ignored. After this, orphan recovery / URL ingest /
-    forward-listener all skip these items silently."""
+    forward-listener all skip these items silently.
+
+    Only what /failed shows is cleared — overflow entries the owner never
+    saw are NOT ignored; they refill /failed for a look first."""
+    _refill_failed()
     n = len(_INGEST_FAILED)
     added_files = 0
     added_urls = 0
@@ -4758,10 +4931,14 @@ def _failed_clear_all() -> str:
         _persist_permanently_ignored()
     _INGEST_FAILED.clear()
     _persist_failed_log()
+    refilled = _refill_failed()
+    tail = (f"\n📦 보관 중이던 {refilled}건이 /failed 로 올라옴 — 확인 후 처리"
+            if refilled else "")
     return (
         f"실패 목록 비웠음 ({n}건)\n"
         f"🚫 영구 무시 추가: 파일 {added_files}건, URL {added_urls}건\n"
         f"  → orphan 재학습 / URL 재시도 / forward-listener 모두 차단"
+        + tail
     )
 
 
@@ -4781,10 +4958,14 @@ async def cmd_failed(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 _failed_retry_all(update.effective_chat.id)
             )
             return
+        _refill_failed()
         if not _INGEST_FAILED:
             await update.message.reply_text("실패 / 빈본문 없음 ✨")
             return
         out = f"❌ 실패/빈본문 누적 {len(_INGEST_FAILED)}건 (최근순)"
+        if _FAILED_OVERFLOW:
+            out += (f"\n📦 200건 초과분 {len(_FAILED_OVERFLOW)}건 보관 중 — "
+                    "여기서 처리하면 순서대로 올라옴")
         LIMIT = 3800
         truncated = 0
         recent = _failed_recent_snapshot()
@@ -5525,6 +5706,9 @@ async def cmd_audit(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         # we have everything; disk < memory shouldn't happen under the
         # atomic-write pattern but flag if it does.
         disk_queue_n = disk_failed_n = -1
+        # The queue is written by a background thread; flush so the disk
+        # count isn't one coalesced write behind memory.
+        await asyncio.to_thread(_flush_retry_queue)
         try:
             d = _load_json_with_recovery(_RETRY_QUEUE_PATH)
             if isinstance(d, list):
@@ -6163,6 +6347,10 @@ async def cmd_pending_approve_all_confirm(update: Update, ctx: ContextTypes.DEFA
                 "question": it["question"],
             })
             pro_pushed += 1
+        if pro_pushed:
+            # Before the rows are deleted — a crash in between leaves a
+            # duplicate (harmless), never a loss.
+            _persist_pending_pro_run()
         await asyncio.to_thread(
             pending_store.delete_ids, "pending_ocr",
             [it["id"] for it in ocr_items])
@@ -6252,8 +6440,7 @@ async def cmd_queue_to_failed(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             _INGEST_FAILED.append(entry)
             moved_n += 1
         _INGEST_RETRY_QUEUE.clear()
-        if len(_INGEST_FAILED) > _FAILED_MAX:
-            del _INGEST_FAILED[: len(_INGEST_FAILED) - _FAILED_MAX]
+        _trim_failed()
         _persist_retry_queue()
         _persist_failed_log()
         if moved_n == 0:
@@ -6305,8 +6492,7 @@ async def cmd_queue_panic(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             _INGEST_FAILED.append(entry)
             moved += 1
         _INGEST_RETRY_QUEUE.clear()
-        if len(_INGEST_FAILED) > _FAILED_MAX:
-            del _INGEST_FAILED[: len(_INGEST_FAILED) - _FAILED_MAX]
+        _trim_failed()
         _persist_retry_queue()
         _persist_failed_log()
 
@@ -6314,6 +6500,7 @@ async def cmd_queue_panic(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         pro_q_n = len(_PENDING_PRO_RUN_QUEUE)
         agent_q_n = len(_RETRY_QUEUE)
         _PENDING_PRO_RUN_QUEUE.clear()
+        _persist_pending_pro_run()
         _RETRY_QUEUE.clear()
         try:
             ocr_n = await asyncio.to_thread(pending_store.delete_all_ocr)
@@ -6347,6 +6534,7 @@ async def cmd_queue_panic(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             # _exit lands. 1.5 s covers a slow network round trip.
             await asyncio.sleep(1.5)
             log.warning("/queue_panic — exiting process for container restart")
+            _flush_retry_queue()
             import os as _os
             _os._exit(0)
         asyncio.create_task(_exit_for_restart())
@@ -6366,6 +6554,7 @@ async def cmd_queue_cancel_all(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         agent_q_n = len(_RETRY_QUEUE)
         _INGEST_RETRY_QUEUE.clear()
         _PENDING_PRO_RUN_QUEUE.clear()
+        _persist_pending_pro_run()
         _RETRY_QUEUE.clear()
         _persist_retry_queue()
         ocr_n = await asyncio.to_thread(pending_store.delete_all_ocr)
@@ -9743,6 +9932,32 @@ _RETRY_QUEUE: list[dict] = []
 # Drained by _drain_pending_pro one item per 90s tick so a 20-row bulk
 # approve doesn't fire 20 concurrent agent runs and blow the memory cap.
 _PENDING_PRO_RUN_QUEUE: list[dict] = []
+# Persisted (2026-12-23): approve-all deletes the pending_pro rows as it
+# queues them, so a restart before the drain reached them lost every
+# approved question with no trace.
+_PENDING_PRO_RUN_PATH = config.DATA_DIR / "pending_pro_run.json"
+
+
+def _persist_pending_pro_run() -> None:
+    try:
+        _atomic_write_json(_PENDING_PRO_RUN_PATH, _PENDING_PRO_RUN_QUEUE)
+    except Exception:
+        log.exception("pending pro run queue persist failed")
+
+
+def _load_pending_pro_run() -> None:
+    try:
+        if _PENDING_PRO_RUN_PATH.exists():
+            data = _load_json_with_recovery(_PENDING_PRO_RUN_PATH)
+            if isinstance(data, list):
+                _PENDING_PRO_RUN_QUEUE.extend(
+                    d for d in data
+                    if isinstance(d, dict) and d.get("question"))
+                if _PENDING_PRO_RUN_QUEUE:
+                    log.info("restored %d approved pending-Pro questions",
+                             len(_PENDING_PRO_RUN_QUEUE))
+    except Exception:
+        log.exception("pending pro run queue load failed")
 
 
 async def on_channel_post(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -10638,7 +10853,31 @@ async def _retry_pending(ctx: ContextTypes.DEFAULT_TYPE):
             chat_id, photo=png, caption="🧩 다이어그램",
         )
 
-    await _send_agent_reply(_send, result, send_photo=_send_photo)
+    body, _ = await _send_agent_reply(_send, result, send_photo=_send_photo)
+    # Archive like a live answer (2026-12-23): an answer that only came
+    # back on the overload retry was paid for but never reached /qna,
+    # the dashboard Q&A page or the chat history follow-ups read.
+    question = item["text"]
+    try:
+        _record_turn(chat_id, "user", question)
+        _record_turn(
+            chat_id, "model", body,
+            sources=result.get("sources") or [],
+            tools=result.get("tool_calls") or [],
+        )
+        await asyncio.to_thread(_persist_chat_history)
+        await asyncio.to_thread(
+            qna.record,
+            chat_id=chat_id, question=question,
+            answer=result.get("archive_text") or body,
+            sources=result.get("sources") or [],
+            tools=result.get("tool_calls") or [],
+            model=result.get("model"),
+            warning=result.get("warning"),
+            cost_krw=result.get("cost_krw"),
+        )
+    except Exception:
+        log.exception("overload retry qna record failed")
 
 
 
@@ -12364,8 +12603,7 @@ def _record_failure(status: str, title: str, detail: str = "",
         retry_payload["failed_cycles"] = new_cycles
         entry["retry"] = retry_payload
     _INGEST_FAILED.append(entry)
-    if len(_INGEST_FAILED) > _FAILED_MAX:
-        del _INGEST_FAILED[0]
+    _trim_failed()
     _persist_failed_log()
 
 
@@ -12376,7 +12614,7 @@ def _url_in_failed_log(url: str) -> bool:
     citation otherwise spawns its own 5-attempt cycle to /failed."""
     if not url:
         return False
-    for e in _INGEST_FAILED:
+    for e in _failed_all():
         payload = e.get("retry") or {}
         if payload.get("kind") == "url" and payload.get("url") == url:
             return True
@@ -13053,6 +13291,9 @@ async def _drain_pending_pro(ctx: ContextTypes.DEFAULT_TYPE):
         except Exception:
             pass
     item = _PENDING_PRO_RUN_QUEUE.pop(0)
+    # Popped = started. A restart mid-run drops this one question (same
+    # as a live /deep cut off by a restart) rather than paying Pro twice.
+    _persist_pending_pro_run()
     chat_id = int(item["chat_id"])
     question = item["question"]
     _ACTIVE_AGENT_RUNS += 1
@@ -16129,6 +16370,7 @@ def main():
     app.add_error_handler(_on_handler_error)
 
     _load_persisted_state()
+    _load_pending_pro_run()
     _load_dedup_confirmed()
     _load_permanently_ignored()
     # One-time hygiene: drop legacy empty-question 'expired' junk rows
