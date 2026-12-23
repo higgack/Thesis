@@ -398,10 +398,15 @@ _CAMP_PLAIN = {
                  "올라온 날(집 PC 가 목록을 받아 온다, 2018년부터). 비교 대상은 <b>같은 날 IR 이 없던 IR 기업</b>"
                  "(최근 30일 IR 없음, 날마다 20곳 고정 추첨) — 그래서 'IR 전체' 줄이 + 면 IR 자체가 효과가 있다는 뜻이다. "
                  "IR 을 <b>알린</b> 공시일 기준은 ① 의 '분류:IR' 줄이다.",
-    # Stock alpha_events v8 (2026-12-23). Wording from Stock's handover note;
-    # check against bot/alpha_events.py when its first result lands.
-    "foreign_flow": "<b>외국인·기관이 많이 사들인 종목</b>(KRX 순매수 강도 TOP 10, 시가총액 구간별)이 그 뒤 "
-                    "더 오르나를 본다. 대조군 = 가장 많이 판 하위 10. 자료는 KRX 최근 1년치.",
+    # Checked against Stock bot/alpha_events.py `_flow_events` (2026-12-24):
+    # 외국인·기관 separate groups, strength = net buy ÷ market cap, three
+    # cap tiers, 250 sessions filled 150 KRX tables per run.
+    "foreign_flow": "<b>외국인이(또는 기관이) 많이 사들인 종목</b>이 그 뒤 더 오르나를 본다. 외국인과 기관은 "
+                    "따로 잰다. 많이 샀다 = <b>순매수대금 ÷ 시가총액</b>이 큰 순서로 TOP 10, 시가총액 3구간"
+                    "(1조 이상 · 5천억~1조 · 5천억 미만)마다 따로 뽑는다. 대조군 = 같은 날·같은 구간에서 "
+                    "가장 많이 판 하위 10. 자료는 KRX 최근 약 1년(250거래일)인데, 한 번 실행에 KRX 표를 "
+                    "150개까지만 받아서(하루치 = 표 3개) 1년이 다 차려면 대여섯 번 실행이 필요하다 — "
+                    "그 전 결과는 최근 날짜만으로 잰 것이다.",
 }
 # Campaigns that test a pre-written hypothesis: which rows judge it.
 _HYPO_ROWS = {"mention_contrarian": "확인(등록 후)", "mention_market": "유니버스 밖"}
