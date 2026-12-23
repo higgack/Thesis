@@ -1223,6 +1223,14 @@ other project modules into it beyond `config` and lazy `kg_ignore`.
   올리는 건 RSS를 먼저 보고 판단할 것.
 
 
+- **2-character words reach FTS** (2026-12-24): the trigram index has no
+  2-char terms, so 삼성/실적/AI/LG matched nothing. `meta._fts_query_expanded`
+  expands them via a per-connection TEMP `fts5vocab` (no schema change, no
+  write lock): Hangul → trigrams starting with it; Latin/digit → glued to
+  Hangul (LG에너지) or whole word between separators (" ai "), never a bare
+  prefix (aim/air). 200k-row bench: vocab 1–4ms, match ≤19ms. Known
+  over-match: a Hangul word inside a longer one (이삼성).
+
 Hybrid dense (Chroma) + keyword (FTS5) search, fused via **Reciprocal
 Rank Fusion** (`_RRF_K = 60`, added 2026-08-09 replacing an ad-hoc
 "0.4 × normalized-score" blend — RRF combines differently-scaled ranking
@@ -1450,8 +1458,13 @@ logs/rm/exec/inspect <CONTAINER>` uses full name:
 truncation since 2026-10-21, see Retrieval) ·
 `EMBED_BACKEND=gemini` (BGE-M3 path disabled — CPU bottleneck caused
 flood-bans) · `CHUNK_TOKENS=1000` `CHUNK_OVERLAP=150` · `TOP_K=10` ·
-OCR `DPI=100` `AUTO_CAP=7` `SPARSE_THRESHOLD=800` `PROBE_PAGES=3`
-`PROBE_MIN_TEXT=300`.
+OCR `DPI=100` `SPARSE_THRESHOLD=800` `PROBE_PAGES=3` `PROBE_MIN_TEXT=300` ·
+`OCR_AUTO_CAP=0` (RAG ingest: a text-sparse PDF gets NO auto-OCR, it asks
+with the OCR-extend prompt — owner's call 2026-05; VM `.env` does not set
+it, checked 2026-12-24) · `NOTES_OCR_CAP=7` (notes PDF triage: up to 7
+OCR'd pages per file). This line said `AUTO_CAP=7` until 2026-12-24: the 7
+was the notes cap, reached through a `getattr` fallback on a name loaders
+never had, and the RAG knob was 0 all along.
 
 **Reviewed 2026-11-08, owner kept everything as is.** 7-day `/cost` (first
 run listing every purpose): ₩16,604 = ingest ₩7,001 (₩1/doc) · wiki

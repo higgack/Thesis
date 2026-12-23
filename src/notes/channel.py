@@ -15,10 +15,14 @@ import asyncio
 import contextvars
 import hashlib
 import logging
+import os
 from pathlib import Path
 
 from ..ingest import loaders
 from . import store, synth, triage
+
+# Notes PDF triage: most pages that get Gemini Vision OCR per file.
+_NOTES_OCR_CAP = int(os.getenv("NOTES_OCR_CAP", "7"))
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +57,12 @@ async def _triaged_pdf_extract(p: Path) -> tuple[str, str | None]:
         # fully-scanned PDF can't trigger N Vision calls — mirrors the
         # loader's image-only cap. Pages past the cap are skipped.
         ocr_pages = sorted(routes["ocr"])
-        cap = getattr(loaders, "OCR_AUTO_CAP", 7)
+        # 7 pages. This used to read getattr(loaders, "OCR_AUTO_CAP", 7) —
+        # loaders has no such name (its knob is SPARSE_OCR_AUTO_CAP, the
+        # RAG sparse-PDF auto-OCR, default 0), so the fallback 7 was the
+        # real value and the .env OCR_AUTO_CAP never reached notes. Made
+        # explicit 2026-12-24 with the same value.
+        cap = _NOTES_OCR_CAP
         if len(ocr_pages) > cap:
             log.info("notes pdf triage: capping OCR %d→%d pages (%s)",
                      len(ocr_pages), cap, p.name)

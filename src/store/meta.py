@@ -430,14 +430,78 @@ def fts_existing_cids(cids: list[str]) -> set:
             return set()
 
 
+# Two-character words (삼성 · 실적 · 매출 · AI · LG) never matched: the
+# trigram tokenizer indexes 3-character pieces, so a 2-character MATCH
+# finds nothing (2026-12-24). Instead of a second index, a 2-char token is
+# expanded to the indexed trigrams that contain it, read from fts5vocab:
+#   Hangul  → every trigram starting with it (삼성전 · 삼성의 · "삼성 ")
+#             plus " 삼성" (word start). Particles attach AFTER a Korean
+#             word, so "starts with" catches 삼성은/삼성의/삼성전자.
+#   others  → glued to a following Hangul syllable (LG에너지), or as a
+#             whole word between separators (" ai ", "(ai,"): a prefix would
+#             turn AI into "aim"/"air", a suffix into "thai".
+# Missed: the word glued to a preceding character at the very end of a
+# chunk. The vocab table is TEMP (per connection), so no write lock and
+# no schema change; the term range is pushed into the index scan.
+_FTS_SHORT_MAX_TERMS = 120
+_HANGUL_RE = re.compile(r"[가-힣]")
+_FTS_WORD_PRE = (" ", "(", "/", "\n", "[")
+_FTS_WORD_POST = (" ", ",", ".", ")", "/", "-", "'", "\n", "]", ":")
+
+
+def _fts_short_terms(c, tok: str) -> list[str]:
+    t = tok.lower()
+    out: list[str] = []
+    if _HANGUL_RE.search(t):
+        hi = t[:-1] + chr(ord(t[-1]) + 1)
+        out += [r[0] for r in c.execute(
+            "SELECT term FROM temp.fts_vocab WHERE term >= ? AND term < ? "
+            "ORDER BY doc DESC LIMIT ?", (t, hi, _FTS_SHORT_MAX_TERMS))]
+        out += [r[0] for r in c.execute(
+            "SELECT term FROM temp.fts_vocab WHERE term = ?", (" " + t,))]
+        return out
+    # Latin/digits (AI · LG · SK · 5G): glued to a following Korean
+    # syllable (LG에너지 · AI반도체) is a vocab range; otherwise only as a
+    # whole word — 4-character phrases, which FTS5 matches as an exact
+    # substring (" ai " never matches " aim" or "certain").
+    out += [r[0] for r in c.execute(
+        "SELECT term FROM temp.fts_vocab WHERE term >= ? AND term <= ? "
+        "ORDER BY doc DESC LIMIT ?", (t + "가", t + "힣", _FTS_SHORT_MAX_TERMS))]
+    # t itself too: with FTS_TOKENIZER=unicode61 the word is a term.
+    out += [r[0] for r in c.execute(
+        "SELECT term FROM temp.fts_vocab WHERE term = ?", (t,))]
+    out += [f"{pre}{t}{post}" for pre in _FTS_WORD_PRE for post in _FTS_WORD_POST]
+    return out
+
+
+def _fts_query_expanded(c, text: str) -> str:
+    toks = [t for t in _FTS_TOKEN_RE.findall(text or "") if len(t) >= 2][:20]
+    parts: list[str] = []
+    short = [t for t in toks if len(t) == 2]
+    if short:
+        try:
+            c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.fts_vocab "
+                      "USING fts5vocab(main, chunk_fts, 'row')")
+            for t in short:
+                parts += _fts_short_terms(c, t)
+        except sqlite3.OperationalError:
+            log.warning("fts short-word expansion unavailable", exc_info=True)
+    parts += [t for t in toks if len(t) > 2]
+    seen: set[str] = set()
+    uniq = [p for p in parts if not (p in seen or seen.add(p))]
+    return " OR ".join('"' + p.replace('"', '""') + '"' for p in uniq)
+
+
 def fts_search(query: str, k: int = 50) -> list[dict]:
     """Keyword hits ranked by FTS5 bm25(). Returns
     [{id, doc_id, text, score}] with score flipped so higher = better
     (bm25() returns more-negative = better). Empty on no match / no FTS5."""
-    q = _fts_query(query)
-    if not q:
+    if not _fts_query(query):
         return []
     with _conn() as c:
+        q = _fts_query_expanded(c, query)
+        if not q:
+            return []
         try:
             rows = c.execute(
                 "SELECT cid, doc_id, text, bm25(chunk_fts) AS s "
