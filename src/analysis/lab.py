@@ -22,7 +22,7 @@ to data/alpha/lab_snapshot/ when they change and the copy is read. A copy
 taken mid-write can fail to open — then the last good result is kept.
 ₩0, no LLM. Missing folder/db = "not connected", never an error.
 
-Event campaigns (①~⑧, owner 2026-12-17; ⑧ 2026-12-20): the same runner also writes one
+Event campaigns (①~⑨, owner 2026-12-17; ⑧ 2026-12-20; ⑨ 2026-12-23): the same runner also writes one
 workspace per event family under `~/alpha_campaigns/<name>/`, mounted
 read-only at `/app/alpha_campaigns`. Same layout, same WAL snapshot
 dance — each into its own snapshot dir. Rows are `<bundle>__h<1|5|20>`;
@@ -55,10 +55,11 @@ log = logging.getLogger(__name__)
 
 LAB_DIR = Path(os.getenv("ALPHA_LAB_DIR", "/app/alpha_lab"))
 CAMPAIGNS_DIR = Path(os.getenv("ALPHA_CAMPAIGNS_DIR", "/app/alpha_campaigns"))
-# Fixed order = the ①~⑧ numbering the owner uses (⑧ ir_events 2026-12-20).
+# Fixed order = the ①~⑨ numbering the owner uses (⑧ ir_events 2026-12-20,
+# ⑨ foreign_flow 2026-12-23 — Stock alpha_events v8).
 CAMPAIGNS = ("dart_events", "research_targets", "kg_propagation",
              "inst_persistence", "mention_contrarian", "export_yoy",
-             "mention_market", "ir_events")
+             "mention_market", "ir_events", "foreign_flow")
 _SNAP = config.DATA_DIR / "alpha" / "lab_snapshot"
 _CSNAP = config.DATA_DIR / "alpha" / "campaign_snapshots"
 _KST = timezone(timedelta(hours=9))
@@ -260,7 +261,7 @@ def _num(v):
 
 
 def campaigns() -> list[dict]:
-    """One dict per ①~⑧ campaign, in fixed order. Never raises per
+    """One dict per ①~⑨ campaign, in fixed order. Never raises per
     campaign — a broken one is reported, the rest still show."""
     with _LOCK:
         out = []

@@ -398,6 +398,10 @@ _CAMP_PLAIN = {
                  "올라온 날(집 PC 가 목록을 받아 온다, 2018년부터). 비교 대상은 <b>같은 날 IR 이 없던 IR 기업</b>"
                  "(최근 30일 IR 없음, 날마다 20곳 고정 추첨) — 그래서 'IR 전체' 줄이 + 면 IR 자체가 효과가 있다는 뜻이다. "
                  "IR 을 <b>알린</b> 공시일 기준은 ① 의 '분류:IR' 줄이다.",
+    # Stock alpha_events v8 (2026-12-23). Wording from Stock's handover note;
+    # check against bot/alpha_events.py when its first result lands.
+    "foreign_flow": "<b>외국인·기관이 많이 사들인 종목</b>(KRX 순매수 강도 TOP 10, 시가총액 구간별)이 그 뒤 "
+                    "더 오르나를 본다. 대조군 = 가장 많이 판 하위 10. 자료는 KRX 최근 1년치.",
 }
 # Campaigns that test a pre-written hypothesis: which rows judge it.
 _HYPO_ROWS = {"mention_contrarian": "확인(등록 후)", "mention_market": "유니버스 밖"}
@@ -480,16 +484,16 @@ def _camp_plain_html(c: dict) -> str:
 
 
 def _campaigns_html() -> str:
-    """①~⑧ event campaigns (~/alpha_campaigns/<name>)."""
+    """①~⑨ event campaigns (~/alpha_campaigns/<name>)."""
     from ..analysis import lab as L
     try:
         camps = L.campaigns()
     except Exception:
         log.exception("alpha campaigns failed")
-        return ("<h3>🎯 이벤트 캠페인 ①~⑧</h3>"
+        return ("<h3>🎯 이벤트 캠페인 ①~⑨</h3>"
                 "<div class='empty'>읽기 실패 (로그 확인)</div>")
-    marks = "①②③④⑤⑥⑦⑧"
-    out = ["<h3>🎯 이벤트 캠페인 ①~⑧</h3><p class='help'>판정 기준 = 전체 대비 % (100bp = 1%) · "
+    marks = "①②③④⑤⑥⑦⑧⑨"
+    out = ["<h3>🎯 이벤트 캠페인 ①~⑨</h3><p class='help'>판정 기준 = 전체 대비 % (100bp = 1%) · "
            "유의 = |t(겹침 보정)|≥3 · 판정 날짜≥30 · 서로 겹치지 않는 h일 구간≥30 · "
            "전반/후반 같은 부호 (러너 판정). 전체 대비 = 같은 날 다른 사건(그 묶음 종목 제외) "
            "평균 대비. 규모 맞춤 = 같은 날·같은 시총 5분위 다른 사건 대비(국내만, 참고 칸 — 판정 조건 아님). "
