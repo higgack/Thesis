@@ -43,14 +43,15 @@ CACHED_INPUT_RATE = 0.10
 # strings (ts column) for portability — only the boundaries differ.
 KST = timezone(timedelta(hours=9))
 
-# Gemini 2.5 list price ($/1M tokens). Audio input is billed higher
-# than text but usage_metadata.prompt_token_count rolls them together,
-# so we treat everything as text-equivalent — this slightly under-
-# estimates audio-heavy days, fine for a rough indicator.
+# Gemini 2.5 list price ($/1M tokens). Audio INPUT is billed higher than
+# text/image/video on flash and flash-lite ("audio_in"); record_resp reads
+# the AUDIO slice from usage_metadata.prompt_tokens_details and prices it
+# there (2026-12-23 — it used to be priced as text, ~3.3× low for voice
+# notes / audio files). in_tokens itself stays the true token count.
 _PRICES_USD = {
     "gemini-2.5-pro":          {"in": 1.25,  "out": 10.00},
-    "gemini-2.5-flash":        {"in": 0.30,  "out":  2.50},
-    "gemini-2.5-flash-lite":   {"in": 0.10,  "out":  0.40},
+    "gemini-2.5-flash":        {"in": 0.30,  "out":  2.50, "audio_in": 1.00},
+    "gemini-2.5-flash-lite":   {"in": 0.10,  "out":  0.40, "audio_in": 0.30},
     "gemini-embedding-001":    {"in": 0.15,  "out":  0.00},
 }
 
@@ -180,7 +181,7 @@ _UNPRICED_WARNED: set[str] = set()
 
 
 def _price_krw(model: str, in_tokens: int, out_tokens: int,
-               cached_tokens: int = 0) -> float:
+               cached_tokens: int = 0, audio_tokens: int = 0) -> float:
     p = _PRICES_USD.get(model) or _PRICES_USD.get(_normalize(model))
     if not p:
         # 0.0 을 돌려주는 것 자체는 그대로 둔다 — 비용 추적이 사용자
@@ -206,6 +207,9 @@ def _price_krw(model: str, in_tokens: int, out_tokens: int,
     usd = (fresh_in * p["in"]
            + cached * p["in"] * CACHED_INPUT_RATE
            + out_tokens * p["out"]) / 1_000_000
+    if audio_tokens and p.get("audio_in"):
+        audio = max(0, min(audio_tokens, fresh_in))
+        usd += audio * (p["audio_in"] - p["in"]) / 1_000_000
     return usd * USD_TO_KRW
 
 
@@ -218,7 +222,7 @@ def _normalize(model: str) -> str:
 
 def record(model: str, in_tokens: int = 0, out_tokens: int = 0,
            purpose: str = "unknown", cached_tokens: int = 0,
-           priced: bool = True) -> float:
+           priced: bool = True, audio_tokens: int = 0) -> float:
     """Persist one call. `purpose` is a free-form tag used for
     breakdowns ('ingest' vs 'query', etc.). `cached_tokens` is the
     cache-hit slice of `in_tokens` (billed at CACHED_INPUT_RATE).
@@ -227,7 +231,7 @@ def record(model: str, in_tokens: int = 0, out_tokens: int = 0,
     user request."""
     try:
         cost = _price_krw(_normalize(model), in_tokens, out_tokens,
-                          cached_tokens)
+                          cached_tokens, audio_tokens)
         # DB 기록보다 먼저 더한다 — 기록이 실패해도 돈은 이미 나갔다.
         acc = _RUN_COST.get()
         if acc is not None:
@@ -296,7 +300,15 @@ def record_resp(model: str, resp, purpose: str = "unknown") -> float:
     # (often by 30-60% of the visible output on reasoning-heavy turns).
     thoughts = getattr(um, "thoughts_token_count", 0) or 0
     out_tok += thoughts
-    return record(model, in_tok, out_tok, purpose, cached_tokens=cached)
+    audio = 0
+    try:
+        for d in (getattr(um, "prompt_tokens_details", None) or []):
+            if "AUDIO" in str(getattr(d, "modality", "")).upper():
+                audio += int(getattr(d, "token_count", 0) or 0)
+    except Exception:
+        audio = 0
+    return record(model, in_tok, out_tok, purpose, cached_tokens=cached,
+                  audio_tokens=audio)
 
 
 # Running sums per window start (today / this month), topped up from rows

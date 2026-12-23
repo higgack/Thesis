@@ -26,6 +26,7 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -180,6 +181,38 @@ _ASK_MAX_LEN = 4000
 _INGEST_FLOOD_WINDOW_SEC = 300
 _INGEST_FLOOD_MAX = 60
 _INGEST_MAX_URL = 2000
+
+
+
+# Compressed copies of served .html/.js, keyed on path and reused while
+# the file's mtime+size are unchanged (2026-12-23). The 13MB wiki index
+# and the Universe page were re-gzipped on every request (~0.3s of CPU
+# each on 2 vCPU shared with the bot); between 15s regenerate ticks most
+# requests hit an unchanged file. Bounded: oldest entries go past ~50MB.
+_GZ_CACHE: "dict[str, tuple[int, int, bytes]]" = {}
+_GZ_CACHE_MAX = 50 * 1024 * 1024
+_GZ_LOCK = threading.Lock()
+
+
+def _gz_cached(fs_path: str) -> bytes:
+    st = os.stat(fs_path)
+    with _GZ_LOCK:
+        hit = _GZ_CACHE.get(fs_path)
+        if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return hit[2]
+    with open(fs_path, "rb") as f:
+        raw = f.read()
+    body = gzip.compress(raw, 6)
+    if len(raw) != st.st_size:      # rewritten mid-read: don't cache
+        return body
+    with _GZ_LOCK:
+        _GZ_CACHE.pop(fs_path, None)
+        _GZ_CACHE[fs_path] = (st.st_mtime_ns, st.st_size, body)
+        total = sum(len(v[2]) for v in _GZ_CACHE.values())
+        while total > _GZ_CACHE_MAX and len(_GZ_CACHE) > 1:
+            k = next(iter(_GZ_CACHE))
+            total -= len(_GZ_CACHE.pop(k)[2])
+    return body
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -397,9 +430,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return False
             if not os.path.isfile(fs_path):
                 return False
-            with open(fs_path, "rb") as f:
-                raw = f.read()
-            body = gzip.compress(raw, 6)
+            body = _gz_cached(fs_path)
             self.send_response(200)
             self.send_header("content-type",
                              "text/javascript; charset=utf-8"

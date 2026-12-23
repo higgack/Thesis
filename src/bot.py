@@ -13470,10 +13470,16 @@ async def _retry_pending_ingest(ctx: ContextTypes.DEFAULT_TYPE,
                         timeout=_INGEST_TIMEOUT_SEC,
                     )
             elif kind == "url":
-                r = await asyncio.wait_for(
-                    pipeline.ingest_url(item["url"]),
-                    timeout=_INGEST_TIMEOUT_SEC,
-                )
+                # Same process-wide cap as live URL work: the light lane
+                # (4) was ON TOP of _URL_WORK_SEM, so retries + 🔁 replays
+                # added up to 4 more full document pipelines beside the
+                # live ones. Lane → URL sem is the only lock order, so no
+                # cycle; the timeout counts work, not the wait.
+                async with _URL_WORK_SEM:
+                    r = await asyncio.wait_for(
+                        pipeline.ingest_url(item["url"]),
+                        timeout=_INGEST_TIMEOUT_SEC,
+                    )
             elif kind == "photo":
                 import io as _io
                 file = await ctx.bot.get_file(item["file_id"])

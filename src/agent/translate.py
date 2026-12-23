@@ -42,6 +42,44 @@ def _is_hangul(s: str) -> bool:
     return any("가" <= ch <= "힣" for ch in s)
 
 
+def _cache_key(r: dict) -> str:
+    """Same text that _translate_one_batch sends (abstract cut at 800).
+    '' for rows it would skip anyway (already Korean / empty)."""
+    title = (r.get("title") or "").strip()
+    abstract = (r.get("abstract") or "").strip()[:800]
+    if not title and not abstract:
+        return ""
+    if _is_hangul(title) and (not abstract or _is_hangul(abstract)):
+        return ""
+    import hashlib
+    h = hashlib.sha256(f"{title}\x00{abstract}".encode("utf-8")).hexdigest()
+    return f"tr:{h}"
+
+
+def _cache_get_many(keys: list[str]) -> dict[str, dict]:
+    """Translations live in meta.db's ocr_cache (a text→text table keyed
+    by a hash; the "tr:" prefix keeps them apart from page-image hashes)."""
+    from ..store import meta
+    out: dict[str, dict] = {}
+    for k in set(k for k in keys if k):
+        raw = meta.ocr_cache_get(k)
+        if not raw:
+            continue
+        try:
+            v = _json.loads(raw)
+        except Exception:
+            continue
+        if isinstance(v, dict):
+            out[k] = v
+    return out
+
+
+def _cache_put_many(items: dict[str, dict]) -> None:
+    from ..store import meta
+    for k, v in items.items():
+        meta.ocr_cache_put(k, _json.dumps(v, ensure_ascii=False))
+
+
 async def _translate_one_batch(batch: list[dict],
                                offset: int) -> dict[int, dict]:
     """Translate one batch of ≤15 rows. Returns a {global_index: {title_ko, abstract_ko}}
@@ -126,18 +164,41 @@ async def translate_to_korean(results: list[dict]) -> list[dict]:
     """
     if not results:
         return results
+    # Cache first (2026-12-23): the same paper/patent comes back across
+    # searches, /papers paging and the agent tools, and each repeat paid
+    # for a fresh translation. Only rows with no cached copy are sent.
+    keys = [_cache_key(r) for r in results]
+    try:
+        cached = await asyncio.to_thread(_cache_get_many, keys)
+    except Exception:
+        log.exception("translate cache read failed")
+        cached = {}
+    todo = [i for i, k in enumerate(keys) if k and k not in cached]
+    pending = [results[i] for i in todo]
     batches: list[tuple[int, list[dict]]] = []
-    for start in range(0, len(results), _BATCH):
-        batches.append((start, results[start:start + _BATCH]))
-    if not batches:
-        return results
+    for start in range(0, len(pending), _BATCH):
+        batches.append((start, pending[start:start + _BATCH]))
     maps = await asyncio.gather(
         *(_translate_one_batch(b, offset) for offset, b in batches),
         return_exceptions=False,
-    )
+    ) if batches else []
     merged: dict[int, dict] = {}
+    fresh: dict[str, dict] = {}
     for m in maps:
-        merged.update(m)
+        for j, item in m.items():
+            i = todo[j]
+            merged[i] = item
+            if item.get("title_ko") or item.get("abstract_ko"):
+                fresh[keys[i]] = {"title_ko": item.get("title_ko") or "",
+                                  "abstract_ko": item.get("abstract_ko") or ""}
+    for i, k in enumerate(keys):
+        if k in cached:
+            merged[i] = cached[k]
+    if fresh:
+        try:
+            await asyncio.to_thread(_cache_put_many, fresh)
+        except Exception:
+            log.exception("translate cache write failed")
     translated = 0
     for idx, r in enumerate(results):
         t = merged.get(idx)
@@ -151,8 +212,8 @@ async def translate_to_korean(results: list[dict]) -> list[dict]:
         if ak:
             r["abstract_ko"] = ak
     log.info(
-        "translate_to_korean: %d/%d rows translated (batches=%d)",
-        translated, len(results), len(batches),
+        "translate_to_korean: %d/%d rows translated (cached=%d, batches=%d)",
+        translated, len(results), len(cached), len(batches),
     )
     return results
 

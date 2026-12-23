@@ -1613,9 +1613,9 @@ def _no_think(types, model: str) -> dict:
         return {}
 
 
-def _transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg",
-                      model: str | None = None, max_tokens: int = 8192,
-                      purpose: str = "ingest") -> str:
+def _transcribe_audio_raw(audio_bytes: bytes, mime_type: str = "audio/ogg",
+                          model: str | None = None, max_tokens: int = 8192,
+                          purpose: str = "ingest") -> str:
     """Gemini Audio STT. Used for Telegram voice notes and uploaded audio
     files. Cost ~₩50 per audio hour on gemini-2.5-flash-lite. Inline byte
     limit is ~20MB; longer recordings should be split client-side.
@@ -1670,7 +1670,7 @@ async def transcribe_audio_async(audio_bytes: bytes, mime_type: str = "audio/ogg
         _transcribe_audio, audio_bytes, mime_type, model, max_tokens, purpose)
 
 
-def _transcribe_youtube_url(video_id: str) -> str:
+def _transcribe_youtube_url_raw(video_id: str) -> str:
     """Gemini reads a public YouTube video by URL (Vertex `fileData`), so
     the VM never contacts YouTube — the bypass for the datacenter-IP bot
     wall. LOW media resolution: the frames are only context for a speech
@@ -1721,7 +1721,7 @@ async def transcribe_youtube_url_async(video_id: str) -> str:
     return await asyncio.to_thread(_transcribe_youtube_url, video_id)
 
 
-def _transcribe_video(video_bytes: bytes, mime_type: str = "video/mp4") -> str:
+def _transcribe_video_raw(video_bytes: bytes, mime_type: str = "video/mp4") -> str:
     """Gemini native video understanding — one call reads both the
     visual track (on-screen text/charts/tables) and the audio track.
     No ffmpeg/frame-extraction needed (unlike Claude, which lacks this
@@ -1810,7 +1810,7 @@ def _gcs_delete(bucket: str, name: str, token: str) -> None:
         log.warning("video bucket delete failed: %s", name, exc_info=True)
 
 
-def _transcribe_video_file(path: str, mime_type: str = "video/mp4") -> str:
+def _transcribe_video_file_raw(path: str, mime_type: str = "video/mp4") -> str:
     """Video over the 20MB inline cap (2026-12-13). The file is read from
     disk (never whole into RAM), uploaded to config.VIDEO_BUCKET, given to
     Vertex as gs://… in segments of VIDEO_SEGMENT_MIN minutes — one call
@@ -2351,3 +2351,71 @@ def load_hwp(path: Path) -> tuple[str, str, str | None]:
 
 async def load_hwp_async(path: Path) -> tuple[str, str, str | None]:
     return await asyncio.to_thread(load_hwp, path)
+
+
+# ---- transcription cache (2026-12-23) --------------------------------
+# The same voice note / video / YouTube link reaches transcription more
+# than once: notes AND RAG for one post, a 🔁 retry, a re-forward. Each
+# repeat paid Gemini again (YouTube: flash, up to 32k output tokens).
+# Results go into meta.db's ocr_cache (text keyed by a hash; prefixes keep
+# kinds apart). Empty / partial results are never cached.
+def _tx_cache(key: str, fn):
+    try:
+        from ..store import meta as _meta
+        hit = _meta.ocr_cache_get(key)
+        if hit:
+            log.info("transcription cache hit %s", key[:40])
+            return hit
+    except Exception:
+        log.warning("transcription cache read failed", exc_info=True)
+        _meta = None
+    text = fn()
+    if text and _meta is not None and "(이 구간 처리 실패)" not in text:
+        try:
+            _meta.ocr_cache_put(key, text)
+        except Exception:
+            log.warning("transcription cache write failed", exc_info=True)
+    return text
+
+
+def _sha(data: bytes) -> str:
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def _transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg",
+                      model: str | None = None, max_tokens: int = 8192,
+                      purpose: str = "ingest") -> str:
+    if len(audio_bytes) > 20 * 1024 * 1024:   # raw refuses; don't hash it
+        return _transcribe_audio_raw(audio_bytes, mime_type, model,
+                                     max_tokens, purpose)
+    from .. import config
+    key = f"stt:{model or config.SUMMARY_MODEL}:{max_tokens}:{_sha(audio_bytes)}"
+    return _tx_cache(key, lambda: _transcribe_audio_raw(
+        audio_bytes, mime_type, model, max_tokens, purpose))
+
+
+def _transcribe_youtube_url(video_id: str) -> str:
+    from .. import config
+    return _tx_cache(f"yt:{config.ANSWER_MODEL}:{video_id}",
+                     lambda: _transcribe_youtube_url_raw(video_id))
+
+
+def _transcribe_video(video_bytes: bytes, mime_type: str = "video/mp4") -> str:
+    if len(video_bytes) > 20 * 1024 * 1024:
+        return _transcribe_video_raw(video_bytes, mime_type)
+    from .. import config
+    return _tx_cache(f"vid:{config.ANSWER_MODEL}:{_sha(video_bytes)}",
+                     lambda: _transcribe_video_raw(video_bytes, mime_type))
+
+
+def _transcribe_video_file(path: str, mime_type: str = "video/mp4") -> str:
+    import hashlib
+    from .. import config
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    key = (f"vidf:{config.ANSWER_MODEL}:{config.VIDEO_SEGMENT_MIN}:"
+           f"{h.hexdigest()}")
+    return _tx_cache(key, lambda: _transcribe_video_file_raw(path, mime_type))

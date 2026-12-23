@@ -1345,6 +1345,14 @@ Account `01A847-50A403-149C08` ("결제계정-2"), $300 / 90 days. Projects
     `cost.stage()`: ingest → `ocr_page`, `ocr_image`, `video`, `summary`,
     `summary_meta`, `meta`, `embed`. Purposes are unchanged, so /cost and
     the budgets are unaffected. Rows before that date have `detail=''`.
+  - **Audio input is priced at `audio_in`** (2026-12-23, flash $1.00 /
+    flash-lite $0.30 per 1M vs text $0.30/$0.10): `record_resp` reads the
+    AUDIO slice of `prompt_tokens_details`. `in_tokens` stays the real
+    count, so token reconciliation against the bill is unaffected.
+  - **Transcripts and search translations are cached in meta.db
+    `ocr_cache`** (2026-12-23), prefixes `stt:` `yt:` `vid:` `vidf:` `tr:`
+    (key includes the model). Empty or partial (「이 구간 처리 실패」)
+    results are never cached. A new paid text→text step can reuse it.
   - Flash: 28.4M in / 8.4M out vs 123.9M / 20.0M. This is the gap. It
     includes 70M "Text Input (Long)" tokens, i.e. >200K-token prompts, and
     no path here sends those.

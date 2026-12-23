@@ -40,6 +40,11 @@ PER_RUN = 60
 CONCURRENCY = 4
 INTERVAL_SEC = 120      # was 300 while capped; overlapping runs are skipped by the job queue
 MIN_BODY = 40           # same floor as kg_extract.extract
+# A doc that fails this many runs is marked done with n=-2 ("gave up").
+# Without a cap one bad doc (the model keeps returning junk, strict=True
+# raises) was re-sent — and re-paid — every 2 minutes forever, and the
+# backfill could never reach "complete" (2026-12-23).
+MAX_FAILS = 5
 
 
 def _candidates(live: str) -> list[str]:
@@ -91,6 +96,20 @@ def _record(done: list[tuple[str, int]], pending: int, note: str) -> None:
         signals._set_state(c, "bf_pending", pending)
         signals._set_state(c, "bf_note", note)
         signals._set_state(c, "bf_complete", "1" if pending == 0 else "0")
+
+
+def _count_failures(ids: list[str]) -> list[str]:
+    """+1 failure for each id; return the ones that reached MAX_FAILS."""
+    with signals._conn() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS bf_fail("
+                  "doc TEXT PRIMARY KEY, n INTEGER NOT NULL)")
+        c.executemany(
+            "INSERT INTO bf_fail(doc,n) VALUES(?,1) "
+            "ON CONFLICT(doc) DO UPDATE SET n=n+1", [(d,) for d in ids])
+        q = ",".join("?" * len(ids))
+        return [r[0] for r in c.execute(
+            f"SELECT doc FROM bf_fail WHERE doc IN ({q}) AND n >= ?",
+            (*ids, MAX_FAILS))]
 
 
 def _already_complete() -> bool:
@@ -155,8 +174,15 @@ async def run_once() -> dict:
         done.append((d["id"], n))
 
     await asyncio.gather(*(one(d) for d in todo))
+    ok_ids = {d for d, _n in done}
+    bad = [d["id"] for d in todo if d["id"] not in ok_ids]
+    gave_up = await asyncio.to_thread(_count_failures, bad) if bad else []
+    done += [(d, -2) for d in gave_up]
     left = pending - len(done)
     note = f"이번 회차 실패 {failed}건(다음 회차에 다시)" if failed else ""
+    if gave_up:
+        note += f" · {MAX_FAILS}회 실패로 포기 {len(gave_up)}건"
+        log.warning("kg backfill: gave up on %s", gave_up)
     await asyncio.to_thread(_record, done, left, note)
     log.info("kg backfill: +%d docs (%d failed) · %d left", len(done),
              failed, left)

@@ -1158,6 +1158,21 @@ async def _loop(state: dict) -> dict:
     }
 
 
+def _audit_excerpt(answer: str, head: int = 1800, tail: int = 1800) -> str:
+    """What the auditor sees. It used to get answer[:1800] only, but the
+    (F-2) 실적 데이터 section is by design the LAST section of a long
+    company answer, so check 3 (F-2 numbers) never saw a table. Send the
+    head plus the F-2 section (or the end, when there is none)."""
+    if len(answer) <= head + tail:
+        return answer
+    i = answer.rfind("실적 데이터")
+    if i < head:
+        i = len(answer) - tail
+    else:
+        i = answer.rfind("\n", 0, i) + 1
+    return (answer[:head] + "\n\n…(중략)…\n\n" + answer[i:i + tail])
+
+
 async def _verify(question: str, answer: str, sources: list[str]) -> str | None:
     """Audit the answer with a cheap Gemini call. Return a short warning
     string when confidence is low, otherwise None. Failures are swallowed
@@ -1180,7 +1195,7 @@ async def _verify(question: str, answer: str, sources: list[str]) -> str | None:
         return "⚠️ 출처 없음 — 답변 근거가 약합니다."
     prompt = (
         f"질문: {question}\n\n"
-        f"답변:\n{answer[:1800]}\n\n"
+        f"답변:\n{_audit_excerpt(answer)}\n\n"
         f"인용 출처: {', '.join(sources[:8])}\n\n"
         "다음 세 가지를 점검:\n"
         "1) 답변이 출처로 충분히 뒷받침되는가?\n"
