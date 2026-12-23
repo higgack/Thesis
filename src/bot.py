@@ -1327,6 +1327,37 @@ def _prune_old_ingested_files() -> list[str]:
         busy.add(Path(pay.get("file_name") or "").name)
     busy.discard("")
     cutoff = time.time() - _FILES_RETENTION_DAYS * 86400
+    # A file learned under ANOTHER label (URL, paste, different name)
+    # matches no source above, yet the orphan scan skips it by content
+    # hash — so it was neither re-learned nor ever pruned (2026-12-24:
+    # 85 such PDFs live). Same hash as _scan_orphan_files; only for old,
+    # supported-format files, so the daily read stays small.
+    try:
+        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True,
+                             timeout=30) as c:
+            hashes = {h for (h,) in c.execute(
+                "SELECT file_hash FROM documents WHERE file_hash IS NOT NULL")
+                if h}
+    except Exception:
+        log.exception("file retention: file_hash gather failed")
+        hashes = set()
+    if hashes:
+        import hashlib as _hashlib
+        for name, path in all_files.items():
+            if (name in known or name in busy
+                    or path.suffix.lower() not in _SUPPORTED_INGEST_SUFFIXES):
+                continue
+            try:
+                if path.stat().st_mtime >= cutoff:
+                    continue
+                h = _hashlib.sha1()
+                with open(path, "rb") as f:
+                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                        h.update(chunk)
+                if h.hexdigest()[:16] in hashes:
+                    known.add(name)
+            except Exception:
+                log.exception("file retention: hash failed for %s", name)
     deleted = []
     for name, path in all_files.items():
         if name not in known or name in busy:

@@ -748,7 +748,12 @@ never closes (`notes/store.py` leaked one per call this way until fixed
   Since 2026-12-23 (owner OK) the same window also deletes files the orphan
   scan confirmed as learned under another label (`_DEDUP_CONFIRMED`) and
   files dropped via /failed 🗑 (`_IGNORED_FILENAMES`) — both were kept
-  forever before. A name still in the retry queue or /failed is skipped. Added
+  forever before. Since 2026-12-24 a supported-format file whose content
+  hash matches `documents.file_hash` (learned under another label — the
+  orphan scan already skipped it that way) counts as learned too; 85 such
+  PDFs were stuck. Unsupported formats (.mp4/.html/.zip…) are still never
+  pruned — the owner cleared the ≥90-day ones by hand that day (~2.4GB).
+  A name still in the retry queue or /failed is skipped. Added
   2026-08-09 — this directory previously had NO retention at all, growing
   unbounded on every single ingest (unlike `data/wiki_history/`, which
   already had the 20-snapshot-per-topic cap below).
