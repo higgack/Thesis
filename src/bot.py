@@ -1255,10 +1255,28 @@ def _prune_old_ingested_files() -> list[str]:
     except Exception:
         log.exception("file retention: db query failed")
         return []
+    # Two more kinds whose raw copy has no further use (owner OK
+    # 2026-12-23, after the 12-20 disk-full deploy outage): files the
+    # orphan scan confirmed are already learned under ANOTHER label
+    # (_DEDUP_CONFIRMED — the name never matches a source above, so they
+    # were kept forever), and files the owner dropped with /failed 🗑 /
+    # /failed_clear (_IGNORED_FILENAMES). Same mtime window as the rest,
+    # which doubles as the grace period for changing one's mind. Never a
+    # name still queued for retry or parked in /failed.
+    known |= set(_DEDUP_CONFIRMED) | set(_IGNORED_FILENAMES)
+    busy: set[str] = set()
+    for item in list(_INGEST_RETRY_QUEUE):
+        busy.add(Path(item.get("path") or "").name)
+        busy.add(Path(item.get("file_name") or "").name)
+    for entry in list(_INGEST_FAILED):
+        pay = entry.get("retry") or {}
+        busy.add(Path(pay.get("path") or "").name)
+        busy.add(Path(pay.get("file_name") or "").name)
+    busy.discard("")
     cutoff = time.time() - _FILES_RETENTION_DAYS * 86400
     deleted = []
     for name, path in all_files.items():
-        if name not in known:
+        if name not in known or name in busy:
             continue  # not confirmed ingested — never auto-delete
         try:
             if path.stat().st_mtime < cutoff:

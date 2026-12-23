@@ -21,20 +21,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-# Install torch CPU-only FIRST — and BEFORE any COPY — so this multi-GB
-# layer's cache survives both code pushes and pyproject dependency bumps
-# (it depends on nothing but this RUN line). CPU index avoids the 1-2GB
-# nvidia-cuda-* wheels sentence-transformers would otherwise drag in.
-# Generous --retries/--timeout so a cold build (e.g. right after the
-# disk-guard cache prune) doesn't die on a pytorch.org hiccup.
+# Local AI models (CPU torch + sentence-transformers, multi-GB) are OFF by
+# default (2026-12-23): LOCAL_RERANKER_ENABLED=0 and EMBED_BACKEND=gemini
+# on the VM, and both code paths fall back to Gemini when the import
+# fails. Dropping them shrinks the image ~1.5-2GB and removes the
+# pytorch.org download from cold builds (the 12-20 disk-full rebuild).
+# To bring them back: build with WITH_LOCAL_MODELS=1 (docker-compose
+# `build: {context: ., args: {WITH_LOCAL_MODELS: "1"}}`), then re-enable
+# the env flags. torch stays BEFORE any COPY so its layer cache survives
+# code pushes; CPU index avoids the 1-2GB nvidia-cuda-* wheels.
+ARG WITH_LOCAL_MODELS=0
 RUN pip install --upgrade pip && \
-    pip install --retries 10 --timeout 180 \
-        --index-url https://download.pytorch.org/whl/cpu torch
+    if [ "$WITH_LOCAL_MODELS" = "1" ]; then \
+        pip install --retries 10 --timeout 180 \
+            --index-url https://download.pytorch.org/whl/cpu torch; \
+    fi
 
 COPY pyproject.toml ./
 # Project deps in their own layer: re-runs when pyproject.toml changes,
 # but never re-downloads torch above.
-RUN pip install .
+RUN if [ "$WITH_LOCAL_MODELS" = "1" ]; then pip install ".[local-models]"; \
+    else pip install .; fi
 
 COPY src ./src
 

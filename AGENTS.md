@@ -730,7 +730,11 @@ never closes (`notes/store.py` leaked one per call this way until fixed
   (default 90; **VM `.env` sets 30 since 2026-12-20** — owner's call after
   the disk filled mid-build and the deploy left the bot down; the same day
   the unused `data/hf_cache` (1.1G, reranker/BGE both off) was deleted —
-  re-enabling either re-downloads it). Never touches an unconfirmed/orphan/in-flight file. Added
+  re-enabling either re-downloads it). Never touches an unconfirmed/orphan/in-flight file.
+  Since 2026-12-23 (owner OK) the same window also deletes files the orphan
+  scan confirmed as learned under another label (`_DEDUP_CONFIRMED`) and
+  files dropped via /failed 🗑 (`_IGNORED_FILENAMES`) — both were kept
+  forever before. A name still in the retry queue or /failed is skipped. Added
   2026-08-09 — this directory previously had NO retention at all, growing
   unbounded on every single ingest (unlike `data/wiki_history/`, which
   already had the 20-snapshot-per-topic cap below).
@@ -1181,6 +1185,10 @@ other project modules into it beyond `config` and lazy `kg_ignore`.
   있었다.** 로컬 모델은 RAM이 아니라 **코어 수로 판단할 것.** 다시 켜려면
   그 머신에서 `model.predict` 벽시계 시간을 먼저 재라. 대체 경로는
   Gemini Flash-Lite 리랭크(검색당 ~₩1).
+  **이미지에서 torch·sentence-transformers를 뺐다** (2026-12-23, owner OK):
+  리랭커·BGE-M3를 다시 켜려면 env만으론 안 되고 빌드 인자
+  `WITH_LOCAL_MODELS=1`(Dockerfile)로 다시 빌드해야 한다. 없으면 두 경로 모두
+  import 실패 → Gemini 폴백(조용히 동작, 깨지지 않음).
 - **URL 작업 동시성은 프로세스 전역** (`_URL_WORK_SEM`, `bot.py`).
   `_INGEST_SEM`은 **메시지**를 세지 그 안의 작업을 안 센다 — 예전엔
   메시지마다 4슬롯 세마포어를 새로 만들어서 메시지 3개면 문서

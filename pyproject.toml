@@ -40,8 +40,15 @@ dependencies = [
     "tenacity>=9.0.0",
     "beautifulsoup4>=4.12.0",
     "telethon>=1.36.0",
-    "sentence-transformers>=3.0",
+    # sentence-transformers (→ torch, multi-GB) moved to the optional
+    # `local-models` extra below (2026-12-23): the local reranker and
+    # BGE-M3 are both off on the VM, and both fall back to Gemini when
+    # the import fails. Dockerfile build arg WITH_LOCAL_MODELS=1 restores.
     "psutil>=5.9.0",
+    # Imported directly (loaders._page_is_blank / chroma_migrate); they
+    # used to arrive via sentence-transformers, so list them explicitly.
+    "pillow>=10.0",
+    "numpy>=1.24",
     # KISTI ScienceON authentication uses AES-CBC encryption to wrap
     # the {datetime, mac_address} payload sent to /tokenrequest.do.
     # pycryptodome is pure-Python compatible and the same library
@@ -56,6 +63,9 @@ dependencies = [
     "mcp>=1.29.0,<2.0.0",
     "uvicorn>=0.30.0",
 ]
+
+[project.optional-dependencies]
+local-models = ["sentence-transformers>=3.0"]
 
 [build-system]
 requires = ["hatchling"]
