@@ -1608,6 +1608,12 @@ def _collect_message_urls(msg) -> tuple[list[str], str]:
     ingestion."""
     text = msg.text or msg.caption or ""
     urls, plain = _extract_urls(text)
+    if "자동 ingest 미지원 도메인" in text:
+        # forward_listener's "decide by hand" notice lands in the chat we
+        # ingest from. pipeline drops its TEXT (_TEXT_DROP_PATTERNS) but
+        # its URLs were still crawled + summarised + embedded here — the
+        # opposite of the notice's point. Sending the bare URL still works.
+        return [], plain
 
     for ent_list in (msg.entities or [], msg.caption_entities or []):
         for ent in ent_list:
@@ -10018,6 +10024,9 @@ _F2_ROW_RE = re.compile(
     re.MULTILINE,
 )
 _F2_FIRST_NUM_RE = re.compile(r"(\d+(?:\.\d+)?)")
+# `4,518억` — a thousands comma would otherwise stop the number at 4
+# (OP 480 > 매출 3 false alarm; a rebuilt chart plotting 4 for 4518).
+_F2_THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 # `4480~4556 (중앙값 4518, YoY +17.9%)` — the charts plot the median,
 # not the range floor, so a chart rebuilt from a table cell has to read
 # 중앙값 when it is there and fall back to the lone number when it isn't.
@@ -10087,7 +10096,7 @@ def _f2_chart_kind(code: str) -> tuple[str, str] | None:
 def _f2_cell_value(cell: str) -> float | None:
     """The number a chart would plot for this table cell: the median
     when the cell carries a range, otherwise its single number."""
-    cell = (cell or "").strip()
+    cell = _F2_THOUSANDS_RE.sub("", (cell or "").strip())
     if not cell or cell.startswith(("—", "-", "–")):
         return None
     m = _F2_MEDIAN_RE.search(cell)
@@ -10178,7 +10187,7 @@ def _audit_f2_numbers(body: str) -> list[str]:
             warnings.append(msg)
 
     def _first_num(cell: str) -> float | None:
-        cell = cell.strip()
+        cell = _F2_THOUSANDS_RE.sub("", cell.strip())
         if not cell or cell.startswith(("—", "-")):
             return None
         m = _F2_FIRST_NUM_RE.search(cell)
@@ -10630,6 +10639,12 @@ async def on_private(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     text = (msg.text or msg.caption or "").strip()
     if not text:
+        return
+
+    # forward_listener's "unsupported domain — decide by hand" notice:
+    # neither a save request nor a question (it would otherwise reach a
+    # paid agent run, since _collect_message_urls ignores its URLs).
+    if "자동 ingest 미지원 도메인" in text:
         return
 
     # Treat anything with a URL or 200+ chars of body as a "save this"
@@ -11367,9 +11382,19 @@ async def on_pro_confirmation_callback(update: Update,
     if len(parts) != 3 or parts[0] != "pro":
         return
     _, short, decision = parts
-    state_id = _PENDING_SHORT_TO_FULL.pop(short, None) or short
     if decision not in ("pro", "flash", "cancel"):
         return
+    # Same memory + counter discipline as _run_agent. Checked BEFORE the
+    # state id is popped and the buttons are removed: refused after them,
+    # the paid retrieval was lost and the only way on was a full re-ask.
+    pressure = _mem_pressure()
+    if pressure >= _MEM_REFUSE_THRESHOLD and decision != "cancel":
+        await q.message.reply_text(
+            f"⚠️ 메모리 부족 — 현재 {pressure*100:.0f}% 사용 중. "
+            "잠시 후 같은 버튼을 다시 눌러줘."
+        )
+        return
+    state_id = _PENDING_SHORT_TO_FULL.pop(short, None) or short
     label = {"pro": "💎 Pro 합성", "flash": "⚡ Flash 25개",
              "cancel": "❌ 취소"}[decision]
     try:
@@ -11378,14 +11403,6 @@ async def on_pro_confirmation_callback(update: Update,
         )
     except Exception:
         pass
-    # Same memory + counter discipline as _run_agent.
-    pressure = _mem_pressure()
-    if pressure >= _MEM_REFUSE_THRESHOLD:
-        await q.message.reply_text(
-            f"⚠️ 메모리 부족 — 현재 {pressure*100:.0f}% 사용 중. "
-            "잠시 후 다시 질문해주세요."
-        )
-        return
     if pressure >= _MEM_CLEANUP_THRESHOLD:
         try:
             _run_memory_cleanup(f"pre-resume {pressure*100:.0f}%")
@@ -11395,7 +11412,10 @@ async def on_pro_confirmation_callback(update: Update,
     typing_task = asyncio.create_task(_sustained_typing(update, ctx))
     try:
         try:
-            result = await agent.resume(state_id, decision)
+            # Bounded like _run_agent: a hung call kept
+            # _ACTIVE_AGENT_RUNS > 0 forever, so ingest kept deferring.
+            result = await asyncio.wait_for(
+                agent.resume(state_id, decision), timeout=_AGENT_TIMEOUT_SEC)
         except Exception as e:
             log.exception("agent resume failed")
             # Release the run taken above — this return used to skip it,
@@ -11603,6 +11623,8 @@ async def _ingest_message(msg, ctx: ContextTypes.DEFAULT_TYPE, notify_chat_id: i
 
         results: list[dict] | None = None
         timed_out = False
+        live_items: list = []
+        live_tok = _LIVE_INFLIGHT.set(live_items)
         try:
             results = await asyncio.wait_for(
                 _ingest_message_locked(msg, ctx, notify_chat_id, on_stage=_stage_cb),
@@ -11611,6 +11633,10 @@ async def _ingest_message(msg, ctx: ContextTypes.DEFAULT_TYPE, notify_chat_id: i
         except asyncio.TimeoutError:
             timed_out = True
             log.warning("ingest timeout (%ds) for %s", _INGEST_TIMEOUT_SEC, label)
+            # Items already finished are gone from the queue (no-op);
+            # ones the cancel cut off would otherwise auto-re-run.
+            for it in live_items:
+                _retry_item_done(it)
             # Save a retry payload so a timed-out item shows the 🔁 #N
             # button in /failed (and works with 일괄 재시도) — previously
             # timeouts recorded no payload, so they were drop-only.
@@ -11619,6 +11645,7 @@ async def _ingest_message(msg, ctx: ContextTypes.DEFAULT_TYPE, notify_chat_id: i
                             retry_payload=_retry_payload_from_msg(
                                 msg, notify_chat_id))
         finally:
+            _LIVE_INFLIGHT.reset(live_tok)
             if updater_task:
                 updater_task.cancel()
                 try:
@@ -12032,15 +12059,23 @@ async def _ingest_message_locked(msg, ctx: ContextTypes.DEFAULT_TYPE,
     results = []
 
     if msg.document:
-        doc_item = _enqueue_with_inflight({
+        doc_retry = {
             "kind": "doc",
             "file_id": msg.document.file_id,
             "file_unique_id": msg.document.file_unique_id,
             "file_name": msg.document.file_name,
-            "chat_id": notify_chat_id,
-        })
+        }
+        doc_item = _enqueue_with_inflight(
+            {**doc_retry, "chat_id": notify_chat_id})
         try:
-            results.append(await _ingest_doc_attachment(msg, ctx, on_stage=on_stage))
+            r = await _ingest_doc_attachment(msg, ctx, on_stage=on_stage)
+            # Like the photo/url branches: without a payload the /failed
+            # row carries no file_name, so _scan_orphan_files doesn't
+            # know the file and re-queues it every hour (re-paying OCR
+            # on an empty scan, one Telegram notice + /failed row each).
+            if r.get("status") in ("empty", "error"):
+                r["retry_payload"] = doc_retry
+            results.append(r)
             _finish_inflight(doc_item, "done")
         except Exception as e:
             log.exception("file ingest failed")
@@ -13201,6 +13236,18 @@ def _retry_item_soft_fail(item: dict, hold_sec: int) -> None:
     _persist_retry_queue()
 
 
+# Items a LIVE ingest enqueued, so its timeout path can release them.
+# wait_for cancels _ingest_message_locked; CancelledError skips every
+# per-item `except Exception` → _finish_inflight, so those items stayed
+# in the retry queue with in_flight_ts and re-ran ~2 min later — paying
+# OCR/LLM a second time while ALSO sitting in /failed (whose 🔁 replays
+# it a third time). The /failed entry with its retry payload is the
+# documented outcome of a timeout, so the queue copies are dropped.
+import contextvars as _contextvars
+_LIVE_INFLIGHT: "_contextvars.ContextVar[list | None]" = (
+    _contextvars.ContextVar("_LIVE_INFLIGHT", default=None))
+
+
 def _enqueue_with_inflight(item: dict) -> dict:
     """Persist a live-path work item to the retry queue with an
     in_flight_ts mark BEFORE the pipeline call. If the bot dies mid-
@@ -13217,6 +13264,9 @@ def _enqueue_with_inflight(item: dict) -> dict:
     item["in_flight_ts"] = time.time()
     _INGEST_RETRY_QUEUE.append(item)
     _persist_retry_queue()
+    live = _LIVE_INFLIGHT.get()
+    if live is not None:
+        live.append(item)
     return item
 
 
@@ -13335,12 +13385,33 @@ async def _retry_pending_ingest(ctx: ContextTypes.DEFAULT_TYPE,
             kind = item["kind"]
             if kind == "doc":
                 file = await ctx.bot.get_file(item["file_id"])
-                dest = Path(config.DATA_DIR) / "files" / item["file_name"]
+                # Same sanitising as _ingest_doc_attachment: the queue
+                # keeps Telegram's raw name, which can be None (→
+                # TypeError, never retryable) or carry "../".
+                safe_name = (Path(item.get("file_name") or "").name
+                             or item["file_unique_id"])
+                dest = Path(config.DATA_DIR) / "files" / safe_name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 await file.download_to_drive(custom_path=dest)
-                label = f"tg-doc:{item['file_unique_id']}:{item['file_name']}"
+                label = f"tg-doc:{item['file_unique_id']}:{safe_name}"
                 suffix = dest.suffix.lower()
-                if suffix == ".pdf":
+                if suffix in {".ppt", ".doc", ".xls", ".txt", ".md", ".csv"}:
+                    # The live path refuses these; reading them as text
+                    # here ingested binary garbage.
+                    r = {"status": "skipped", "title": safe_name,
+                         "detail": f"{safe_name} — {suffix} 첨부는 학습하지 않음"}
+                elif suffix in _AUDIO_SUFFIX_MIME and (
+                        blocked := _audio_too_big(dest.stat().st_size)):
+                    r = blocked
+                elif suffix in _IMAGE_SUFFIX_MIME:
+                    r = await asyncio.wait_for(
+                        pipeline.ingest_image(
+                            await asyncio.to_thread(dest.read_bytes), label,
+                            mime_type=_IMAGE_SUFFIX_MIME[suffix],
+                        ),
+                        timeout=_INGEST_TIMEOUT_SEC,
+                    )
+                elif suffix == ".pdf":
                     r = await asyncio.wait_for(
                         pipeline.ingest_pdf(dest, label, on_stage=_retry_stage_cb),
                         timeout=_INGEST_TIMEOUT_SEC,
@@ -13609,6 +13680,13 @@ async def _retry_pending_ingest(ctx: ContextTypes.DEFAULT_TYPE,
         except Exception:
             pass
     else:
+        if r and r.get("status") in ("empty", "error"):
+            # Keep the 🔁 payload (and the file name the orphan scan
+            # reads from /failed): without it an empty local_file /
+            # doc was re-queued by the hourly scan forever.
+            payload = {k: v for k, v in item.items()
+                       if k not in ("chat_id", "in_flight_ts")}
+            r.setdefault("retry_payload", payload)
         summary = _format_results([r]) if r else f"(빈 결과: {title[:60]})"
         if summary.strip():
             await _edit_or_send(
@@ -13878,8 +13956,15 @@ async def cmd_wiki(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             from datetime import datetime, timedelta, timezone
             _kst = timezone(timedelta(hours=9))
             _7d_ago = datetime.now(_kst) - timedelta(days=7)
+            # Newest first (list_topics sorts by updated) and capped: the
+            # full ~3,400-topic list was ~35 back-to-back messages — a
+            # flood-ban risk for one command. The dashboard 📚 Wiki page
+            # lists and searches every topic.
+            _cap = 80
             lines = [f"📚 <b>위키 페이지 {len(topics)}개</b>  (/wiki &lt;토픽&gt;)"]
-            for t in topics:
+            if len(topics) > _cap:
+                lines.append(f"최근 갱신 {_cap}개만 표시 — 전체 목록·검색은 대시보드 📚 Wiki")
+            for t in topics[:_cap]:
                 upd_str = t.get("updated") or ""
                 badge = ""
                 if upd_str:
@@ -14396,7 +14481,9 @@ async def cmd_wiki_rename(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not old or not new:
         await update.message.reply_text("사용법: /wiki_rename <옛이름> :: <새이름>")
         return
-    res = await asyncio.to_thread(wiki.rename_topic, old, new)
+    res = await _wiki_index_edit(update, wiki.rename_topic, old, new)
+    if res is None:
+        return
     if res.get("error"):
         await update.message.reply_text(f"⚠️ {res['error']}")
         return
@@ -14405,6 +14492,25 @@ async def cmd_wiki_rename(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"큐 재매핑: {res.get('remapped_queue', 0)}건\n"
         f"alias 저장 (향후 '{old}' → '{new}' 자동 라우팅)"
     )
+
+
+async def _wiki_index_edit(update: Update, fn, *args) -> dict | None:
+    """Run a sync wiki index edit (rename / merge) under the batch lock.
+
+    A running batch re-applies every topic record it touched this run
+    to the index after each chunk, so a merge or rename landing
+    mid-batch got undone: the absorbed / old topic came back with no
+    page file, and a stale record could overwrite the merged doc_ids.
+    (Deletes are already safe — the batch re-reads the deleted list.)
+    Busy → say so instead of waiting silently behind an hour-long drain."""
+    lock = wiki._batch_lock()
+    if lock.locked():
+        await update.message.reply_text(
+            "⏳ 위키 배치가 돌고 있어 지금은 못 바꿔. 배치가 끝난 뒤 다시 보내줘 "
+            "(/wiki_status 로 확인).")
+        return None
+    async with lock:
+        return await asyncio.to_thread(fn, *args)
 
 
 async def cmd_wiki_delete(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -14767,7 +14873,9 @@ async def cmd_wiki_dedup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             f"🔄 병합 배치 시작 — {len(_batch)}건 (순차 처리)")
         ok_n, errs = 0, []
         for keep, absorb in _batch:
-            res = await asyncio.to_thread(wiki.merge_topics, keep, absorb)
+            res = await _wiki_index_edit(update, wiki.merge_topics, keep, absorb)
+            if res is None:
+                return
             if res.get("error"):
                 errs.append(f"• {absorb} → {keep}: {res['error']}")
             else:
@@ -14783,7 +14891,9 @@ async def cmd_wiki_dedup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     if args_raw.lower() == "merge_all":
         await update.message.reply_text("🔄 전체 병합 시작...")
-        res = await asyncio.to_thread(wiki.merge_all_duplicates)
+        res = await _wiki_index_edit(update, wiki.merge_all_duplicates)
+        if res is None:
+            return
         await update.message.reply_text(
             f"✅ 전체 병합 완료\n"
             f"감지: {res['pairs']}쌍 · 병합: {res['merged']}건 · "
@@ -14801,7 +14911,9 @@ async def cmd_wiki_dedup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(
                 "사용법: /wiki_dedup merge <유지할 토픽> :: <흡수할 토픽>")
             return
-        res = await asyncio.to_thread(wiki.merge_topics, keep, absorb)
+        res = await _wiki_index_edit(update, wiki.merge_topics, keep, absorb)
+        if res is None:
+            return
         if res.get("error"):
             await update.message.reply_text(f"⚠️ {res['error']}")
         else:
@@ -15128,8 +15240,12 @@ async def _dash_ingest_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
                         rid, target, url[:120])
             await asyncio.to_thread(dash_ingest.complete, rid, "timeout",
                                  error=f"{_EXT_INGEST_TIMEOUT_SEC}s 초과")
-            await _notify_ext_ingest(ctx, owner, label, url[:60], False,
-                                     "시간 초과 — 나중에 자동 재시도")
+            # Only the RAG path re-queues (its in-flight item survives in
+            # the retry queue); the notes path has no queue at all.
+            await _notify_ext_ingest(
+                ctx, owner, label, url[:60], False,
+                "시간 초과 — 다시 눌러줘" if target == "note"
+                else "시간 초과 — 나중에 자동 재시도")
         except Exception as e:
             log.exception("ingest worker: failed for #%s", rid)
             try:
@@ -15720,6 +15836,12 @@ def main():
         # tick → serial, memory-gated, can't stack pipeline runs).
         # On startup, recover any 'running' rows orphaned by the restart
         # (claimed before shutdown, never finished) → back to pending.
+        try:
+            _n_q = dash_queries.fail_stale_running()
+            if _n_q:
+                log.info("dash_queries: ended %d stale running rows", _n_q)
+        except Exception:
+            log.exception("dash_queries fail_stale_running failed")
         try:
             _n_stale = dash_ingest.reset_stale_running()
             if _n_stale:

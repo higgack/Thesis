@@ -93,6 +93,16 @@ def _record(done: list[tuple[str, int]], pending: int, note: str) -> None:
         signals._set_state(c, "bf_complete", "1" if pending == 0 else "0")
 
 
+def _already_complete() -> bool:
+    if not signals.DB.exists():
+        return False
+    try:
+        with signals._rconn() as c:
+            return signals._state(c, "bf_complete") == "1"
+    except Exception:
+        return False
+
+
 def _spent_today() -> float:
     from ..store import cost
     return float(cost.purpose_today_month(PURPOSE).get("today_krw", 0.0))
@@ -104,6 +114,13 @@ async def run_once() -> dict:
     from ..store import kg
     if DAILY_BUDGET_KRW <= 0:
         return {"skipped": "disabled"}
+    if await asyncio.to_thread(_already_complete):
+        # The pre-live set is fixed, so once it's empty it stays empty.
+        # Every 2 min this used to rescan all ~45k ids + bf_done AND write
+        # signals.db — whose mtime the Alpha page fingerprints, so the
+        # page re-rendered every 2 min for nothing. (Delete signals.db to
+        # start over; the state goes with it.)
+        return {"skipped": "complete"}
     live = await asyncio.to_thread(signals.live_start)
     if not live:
         return {"skipped": "no live KG yet"}

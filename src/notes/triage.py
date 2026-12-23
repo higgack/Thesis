@@ -152,10 +152,10 @@ def extract_signals(page) -> PageSignals:
     except Exception:
         pass
 
-    try:
-        sig.vector_drawing = len(page.get_drawings()) > 0
-    except Exception:
-        sig.vector_drawing = False
+    # vector_drawing stays False: triage() never reads it, and
+    # page.get_drawings() is GIL-heavy PyMuPDF work done under the PDF
+    # semaphore for every page (see 「씹힘」 in AGENTS.md). Field kept so
+    # callers that print it keep working.
     return sig
 
 

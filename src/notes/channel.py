@@ -240,10 +240,26 @@ async def resync_one(note: dict) -> str:
     return "ok" if ok else "synthfail"
 
 
+async def _known_source(ref: str) -> str | None:
+    """ingest_text's source_ref check, run BEFORE loading: the URL is the
+    ref, so a repost no longer pays for the fetch ladder / YouTube
+    transcription (Gemini) first only to be dropped as a duplicate."""
+    if not ref:
+        return None
+    dup = await asyncio.to_thread(store.note_id_by_source, ref)
+    if dup:
+        log.info("notes ingest: duplicate source '%s' → skip before load "
+                 "(note %s)", ref, dup)
+        _mark_duplicate(dup)
+    return dup
+
+
 async def ingest_url(url: str, mode: str = "normal") -> str | None:
     vid = loaders.is_youtube(url)
     if vid:
         return await ingest_youtube(url, vid, mode=mode)
+    if dup := await _known_source(url):
+        return dup
     # 재시도 사이클 1회(RAG와 동일): 처음 + 1회 재시도 = 총 2번. load_url이
     # 내부 폴백 사다리를 가지므로 짧게만(이전 3회는 그 사다리를 통째로 3번
     # 돌려 학습 지연 주범이었음). 정상 페이지는 1차 성공이라 영향 없음.
@@ -267,6 +283,8 @@ async def ingest_youtube(url: str, video_id: str | None = None,
     vid = video_id or loaders.is_youtube(url)
     if not vid:
         return None
+    if dup := await _known_source(url):
+        return dup
     title, body, _ = await loaders.load_youtube(vid, url)
     if not (body or "").strip():
         log.info("study ingest_youtube: no transcript for %s", url)

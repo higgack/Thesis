@@ -669,6 +669,7 @@ _SOURCE_URL_CACHE: dict[str, str] = {}
 # (rows, newest ingested_at) the cache above was built from; see the
 # rebuild guard in regenerate(). None = never built.
 _SOURCE_URL_SIG: tuple | None = None
+_CHUNK_COUNT_CACHE: tuple | None = None  # (documents_signature, fts_count)
 
 
 def _source_li(title: str) -> str:
@@ -2459,7 +2460,17 @@ def regenerate() -> None:
         # bot (14s, 2026-12-08). Reads ~1% below Chroma's count (1.05M vs
         # 1.06M on 2026-12-07); /status and /usage still ask Chroma.
         # Chroma only when FTS5 is unavailable (-1).
-        chunk_count = meta_store.fts_count()
+        # COUNT over ~1M map rows each 15s tick → only when the document
+        # set moved (same signature as the URL map above). An /ocr_extend
+        # adds chunks to an existing doc without moving it; the number
+        # catches up at the next ingest.
+        global _CHUNK_COUNT_CACHE
+        if (sig is not None and _CHUNK_COUNT_CACHE is not None
+                and _CHUNK_COUNT_CACHE[0] == sig):
+            chunk_count = _CHUNK_COUNT_CACHE[1]
+        else:
+            chunk_count = meta_store.fts_count()
+            _CHUNK_COUNT_CACHE = (sig, chunk_count) if sig is not None else None
         if chunk_count < 0:
             chunk_count = vector_store.chunk_count_cached()
         try:

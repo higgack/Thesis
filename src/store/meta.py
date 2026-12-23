@@ -524,14 +524,17 @@ def chunk_embed_lookup(hashes: list[str]) -> dict[str, str]:
 
 def chunk_embed_remember(mapping: list[tuple[str, str]]) -> None:
     """Persist (chunk_hash, chroma_id) pairs after their initial
-    embedding. INSERT OR IGNORE so concurrent ingests with the same
-    chunk don't fight."""
+    embedding. INSERT OR REPLACE: a hash reaches here only when its
+    cached id gave no vector (that chunk was /forget-ed or rolled back),
+    and IGNORE kept that dead id — so the same text was re-embedded and
+    re-paid on every later ingest. Two concurrent ingests of one chunk
+    both write a live id, so replacing is harmless."""
     if not mapping:
         return
     ts = datetime.utcnow().isoformat()
     with _wconn() as c:
         c.executemany(
-            "INSERT OR IGNORE INTO chunk_embed_cache(chunk_hash, chroma_id, ts) "
+            "INSERT OR REPLACE INTO chunk_embed_cache(chunk_hash, chroma_id, ts) "
             "VALUES(?, ?, ?)",
             [(h, cid, ts) for h, cid in mapping],
         )

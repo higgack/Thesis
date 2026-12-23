@@ -560,6 +560,23 @@ def record_failure(topic: str, docs: list[dict], error: str) -> None:
     _save_failed(failed)
 
 
+def clear_failure_streak(topic: str) -> None:
+    """A successful merge ends the topic's streak. record_failure counts
+    "consecutive" failures but nothing reset it, so three unrelated
+    transient errors months apart quarantined a hot topic — and while a
+    record sat below the cap its doc_ids were still skipped by backfill
+    (_failed_doc_ids). Quarantined records (cycles ≥ cap) are left for
+    the owner (/wiki_failed)."""
+    failed = _load_failed()
+    if not isinstance(failed, list) or not failed:
+        return
+    keep = [f for f in failed
+            if not (isinstance(f, dict) and f.get("topic") == topic
+                    and f.get("cycles", 0) < _MAX_FAIL_CYCLES)]
+    if len(keep) != len(failed):
+        _save_failed(keep)
+
+
 def _failed_doc_ids() -> set:
     """All doc_ids currently quarantined in the failed list, so backfill
     doesn't resurrect a doc that merge has already given up on."""
@@ -2268,6 +2285,7 @@ async def _run_batch_unlocked() -> dict:
                 batch_updates[topic] = rec
                 if res.get("contradictions", 0) > 0:
                     contradiction_topics.append(topic)
+                clear_failure_streak(topic)
             else:
                 record_failure(topic, use_docs, res.get("error", "unknown"))
                 if promote_to_failed(topic):
@@ -2567,65 +2585,69 @@ async def reintegrate_contradictions(progress_cb=None) -> dict:
     cost_before = fix_cost_today_krw()
 
     for i, topic in enumerate(topics, 1):
-        page = read_page(topic)
-        if not page or _CONTRA_MARKER not in page:
-            out["already_clean"] += 1
-            continue
-        try:
-            raw, hit_cap = await complete_ex(
-                model=model,
-                system=_REINTEGRATE_SYSTEM,
-                user=f"# 토픽: {topic}\n\n{page}",
-                max_tokens=max_tokens,
-                temperature=0.2,
-                purpose="wiki_fix",
-                timeout=240,
-            )
-        except Exception as e:
-            log.warning("wiki fix LLM failed for %s: %s", topic, e)
-            out["failed"] += 1
-            out["errors"].append(f"{topic}: {str(e)[:80]}")
-            continue
-        text = (raw or "").strip()
-        m = _FENCE_RE.match(text)
-        if m:
-            text = m.group(1).strip()
-        text = _META_RE.sub("", text).strip() + "\n"
-        # 손실 가드: 모순 섹션은 본문 대비 작으므로 정상 재작성은 원본과
-        # 비슷한 길이다. 절반 아래로 줄면 출력 잘림/요약 사고 — 안 쓴다.
-        # hit_cap 은 길이와 무관하게 거절한다: 상한에서 잘린 재작성은
-        # 길이가 충분해 보여도 뒷부분이 통째로 없는 조각이다 (같은 날
-        # 자동 컨솔리데이션에서 실제로 페이지를 덮어썼다).
-        if hit_cap or len(text) < 200 or len(text) < len(page) * 0.5:
-            log.warning("wiki fix output too short for %s (%d→%d) — skipped",
-                        topic, len(page), len(text))
-            out["failed"] += 1
-            out["errors"].append(f"{topic}: 출력이 너무 짧음 (손실 가드)")
-            continue
-        text, _ = await _aio.to_thread(obsidian.fix_wikilinks, text)
-        p = _page_path(topic)
-        if p is None:
-            out["failed"] += 1
-            out["errors"].append(f"{topic}: no vault")
-            continue
-        _backup_page(topic, page)
-        try:
-            tmp = p.with_suffix(p.suffix + f".{os.getpid()}.tmp")
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, p)
-        except Exception as e:
-            log.exception("wiki fix write failed for %s", topic)
-            out["failed"] += 1
-            out["errors"].append(f"{topic}: {str(e)[:80]}")
-            continue
-        if _CONTRA_MARKER in text:
-            out["remaining"] += 1
-            out["remaining_topics"].append(topic)
-        else:
-            out["resolved"] += 1
-        log.info("wiki fix %s: %d→%d chars, marker %s", topic,
-                 len(page), len(text),
-                 "남음" if _CONTRA_MARKER in text else "해소")
+        # Same lock as the hourly batch: read → LLM (≤240s) → write
+        # without it let a batch append land in between and get
+        # overwritten, while the index already counted those docs merged.
+        async with _batch_lock():
+            page = read_page(topic)
+            if not page or _CONTRA_MARKER not in page:
+                out["already_clean"] += 1
+                continue
+            try:
+                raw, hit_cap = await complete_ex(
+                    model=model,
+                    system=_REINTEGRATE_SYSTEM,
+                    user=f"# 토픽: {topic}\n\n{page}",
+                    max_tokens=max_tokens,
+                    temperature=0.2,
+                    purpose="wiki_fix",
+                    timeout=240,
+                )
+            except Exception as e:
+                log.warning("wiki fix LLM failed for %s: %s", topic, e)
+                out["failed"] += 1
+                out["errors"].append(f"{topic}: {str(e)[:80]}")
+                continue
+            text = (raw or "").strip()
+            m = _FENCE_RE.match(text)
+            if m:
+                text = m.group(1).strip()
+            text = _META_RE.sub("", text).strip() + "\n"
+            # 손실 가드: 모순 섹션은 본문 대비 작으므로 정상 재작성은 원본과
+            # 비슷한 길이다. 절반 아래로 줄면 출력 잘림/요약 사고 — 안 쓴다.
+            # hit_cap 은 길이와 무관하게 거절한다: 상한에서 잘린 재작성은
+            # 길이가 충분해 보여도 뒷부분이 통째로 없는 조각이다 (같은 날
+            # 자동 컨솔리데이션에서 실제로 페이지를 덮어썼다).
+            if hit_cap or len(text) < 200 or len(text) < len(page) * 0.5:
+                log.warning("wiki fix output too short for %s (%d→%d) — skipped",
+                            topic, len(page), len(text))
+                out["failed"] += 1
+                out["errors"].append(f"{topic}: 출력이 너무 짧음 (손실 가드)")
+                continue
+            text, _ = await _aio.to_thread(obsidian.fix_wikilinks, text)
+            p = _page_path(topic)
+            if p is None:
+                out["failed"] += 1
+                out["errors"].append(f"{topic}: no vault")
+                continue
+            _backup_page(topic, page)
+            try:
+                tmp = p.with_suffix(p.suffix + f".{os.getpid()}.tmp")
+                tmp.write_text(text, encoding="utf-8")
+                os.replace(tmp, p)
+            except Exception as e:
+                log.exception("wiki fix write failed for %s", topic)
+                out["failed"] += 1
+                out["errors"].append(f"{topic}: {str(e)[:80]}")
+                continue
+            if _CONTRA_MARKER in text:
+                out["remaining"] += 1
+                out["remaining_topics"].append(topic)
+            else:
+                out["resolved"] += 1
+            log.info("wiki fix %s: %d→%d chars, marker %s", topic,
+                     len(page), len(text),
+                     "남음" if _CONTRA_MARKER in text else "해소")
         if progress_cb and i % 5 == 0:
             try:
                 await progress_cb(i, len(topics))

@@ -126,7 +126,7 @@ Preflight covers Python mechanics only — trace shell/cron/Telegram by hand:
 3. stdlib·기존 의존성으로 되나? (새 패키지 추가는 최후)
 4. 한 줄/최소 diff로 되나?
 5. 그제서야 최소 구현
-- 부분 수정(Edit) > 통짜 파일 재생성. bot.py(~16.0k줄, 2026-12-04) 통독
+- 부분 수정(Edit) > 통짜 파일 재생성. bot.py(~16.3k줄, 2026-12-23) 통독
   금지 — Grep/Explore(quick)로 필요한 함수만. 이 숫자는 이제
   `preflight.sh` 섹션 9가 실제 줄 수와 대조한다(문서만 낡는 걸 막으려고).
 - 설명은 결론 먼저, 필요한 만큼만; 안 갈 선택지 나열 금지.
@@ -519,6 +519,11 @@ reach the buildx child that keeps holding the lock.
   that happened to straddle it read "100%" five times running: the
   dashboard refresh (:57 → :03, 6–7s) force-restarted a healthy bot at
   20:03 KST. Don't go back to a point sample for this check.
+- **Universe and KG pages have a rebuild floor** (2026-12-23):
+  `UNIVERSE_MIN_GAP_SEC` 600 / `KG_PAGE_MIN_GAP_SEC` 120. meta.db/kg.db
+  counts are in their signatures, so during ingest they rebuilt almost
+  every 15s tick (Universe `_build_payload` 9–13s of CPU in the bot). A
+  KG ★/memo edit (marks.db) still renders at once. Don't drop the floor.
 - `regenerate()` skips the archive index and commands page when their
   inputs are unchanged (`_INDEX_SIG` / `_CMD_SIG`, KST minute included),
   and logs per-stage timings every 5 min when a run took ≥2s
@@ -528,7 +533,8 @@ reach the buildx child that keeps holding the lock.
   `all_time_krw()` was a full GROUP BY over cost.db's 1.04M rows (3.75s)
   and the dashboard ran it 3× per 15s tick (wiki 6s + reads 3–4s per tick).
   `all_time_krw` / `total_krw` / `purpose_today_month`'s 누적 now add only
-  rows past the last rowid seen. That is exact ONLY because `calls` is
+  rows past the last rowid seen; `_since` (today / month-to-date /
+  period, 2026-12-23) keeps the same kind of running sums per window start. That is exact ONLY because `calls` is
   append-only — never add an UPDATE or DELETE on it without resetting `_AT`.
 - **NEVER run `_run_memory_cleanup()` ungated.** `gc.collect()` holds the
   GIL for the whole traversal (~100ms per million tracked objects) and
@@ -674,6 +680,19 @@ so recurring checks don't spam. Never raw `ctx.bot.send_message`; never
 skip the hourly job.
 
 ## Resume-safety invariants
+
+- **A live-ingest TIMEOUT drops its retry-queue copies** (`_LIVE_INFLIGHT`,
+  2026-12-23). `wait_for` cancels the work, `CancelledError` skips every
+  `_finish_inflight`, so the items used to re-run ~2 min later (paying
+  OCR/LLM again) while also sitting in /failed. The /failed entry with its
+  🔁 payload is the outcome of a timeout. A kill/restart is unchanged —
+  the items still resume from the queue.
+- **An `empty`/`error` result carries `retry_payload`** on every path (doc
+  branch + retry drain, 2026-12-23). Without it the /failed row had no file
+  name, `_scan_orphan_files` didn't know the file, and it re-queued it hourly.
+- Backup (`store/backup.py`) covers `data/notes/*.md` (note BODIES — missing
+  until 2026-12-23), `alpha/signals.db`, `alpha/ir_events.csv`. A new
+  persistent file under `data/` must be added there.
 
 All state files use `_atomic_write_json` (tmp→fsync→rename) + `.bak` load
 fallback. Live ingest entry points call `_enqueue_with_inflight` before

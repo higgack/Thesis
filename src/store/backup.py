@@ -57,7 +57,13 @@ _DB_FILES = [
     "meta.db",         # 문서 메타
     "pending.db",      # 보류 결정
     "bookmarks.db",    # 🔖 링크 보관함 (수기 큐레이션)
+    # Alpha: bf_done = which pre-live docs the paid KG backfill already
+    # read (~₩0.5/doc × 45k to redo) + the folded signal tables.
+    "alpha/signals.db",
 ]
+# Single non-JSON files under DATA_DIR. ir_events.csv holds first_seen —
+# the day WE learned of each IR (point-in-time); a refetch can't restore it.
+_EXTRA_FILES = ["alpha/ir_events.csv"]
 _JSON_GLOB = "*.json"   # wiki_*, ignored_*, notify_acks, dart_cap, …
 _DIR_TREES = ["wiki"]   # data/wiki/*.md
 # 🔖 link archive text copies (data/bookmarks/<id>.md). Its PDF copies
@@ -66,7 +72,10 @@ _DIR_TREES = ["wiki"]   # data/wiki/*.md
 # link also has an archive.org copy, every stored file still sits in its
 # Telegram post, and a few of them would dwarf the rest of the backup
 # (owner's call 2026-12-06).
-_TEXT_TREES = ["bookmarks"]
+# data/notes/<id>.md = the study-note BODIES. notes.db holds only
+# md_path, so until 2026-12-23 the daily backup kept every note's
+# metadata and none of its text.
+_TEXT_TREES = ["bookmarks", "notes"]
 
 
 def _skip_big_copies(ti):
@@ -175,7 +184,7 @@ def _build_archive(out_path: str, workdir: str) -> int:
             p = d / name
             if not p.exists():
                 continue
-            tmp_db = os.path.join(workdir, name)
+            tmp_db = os.path.join(workdir, name.replace("/", "__"))
             # meta.db is multi-GB (FTS5 + rebuildable caches) → keep only the
             # irreplaceable `documents` metadata; everything else uses a full
             # consistent snapshot.
@@ -191,6 +200,13 @@ def _build_archive(out_path: str, workdir: str) -> int:
                         os.unlink(tmp_db)
                     except OSError:
                         pass
+        for rel in _EXTRA_FILES:
+            p = d / rel
+            if p.is_file():
+                try:
+                    tar.add(p, arcname=f"files/{rel}")
+                except OSError:
+                    log.warning("backup add file failed: %s", rel)
         for p in sorted(d.glob(_JSON_GLOB)):
             if p.is_file():
                 try:

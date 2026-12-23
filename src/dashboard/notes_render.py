@@ -490,6 +490,11 @@ _NOTE_JS = r"""
       return parts.join('');
     }
     var html = window.marked.parse(escTildes(el.textContent));
+    // Strip <script>/on*= handlers a note body might carry (stored XSS:
+    // textContent un-escapes the server-side escaping, and marked keeps
+    // raw HTML). Library blocked → leave the plain text as it is.
+    if(!window.DOMPurify) return;
+    html = window.DOMPurify.sanitize(html);
     el.innerHTML = html.replace(/KXMATH(\d+)X/g, function(_, n){
       return maths[+n].replace(/&/g,'&amp;').replace(/</g,'&lt;')
                       .replace(/>/g,'&gt;');
@@ -590,6 +595,9 @@ _CDN = (
     "<link rel='stylesheet' "
     "href='https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css'>"
     "<script src='https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js'></script>"
+    # DOMPurify — same pin as links_render. Note bodies are LLM summaries
+    # of outside material and marked passes raw HTML straight through.
+    "<script src='https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js'></script>"
     # mermaid(~2.8MB)는 다이어그램이 실제로 있을 때만 renderMD가 동적 로드한다.
     "<script defer src='https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js'></script>"
     "<script defer src='https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/"

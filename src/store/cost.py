@@ -299,45 +299,57 @@ def record_resp(model: str, resp, purpose: str = "unknown") -> float:
     return record(model, in_tok, out_tok, purpose, cached_tokens=cached)
 
 
+# Running sums per window start (today / this month), topped up from rows
+# past the last rowid seen — exact for the same reason as _AT below
+# (`calls` is append-only). The dashboard asked for today AND month-to-
+# date on every 15s tick, two GROUP BYs over the whole month (~hundreds
+# of thousands of rows) each time. Bounded: a new day/month start just
+# adds a key, the oldest is dropped.
+_SINCE_LOCK = threading.Lock()
+_SINCE: dict = {}
+_SINCE_MAX_KEYS = 6
+
+
 def _since(start_iso: str) -> dict:
-    with _conn() as c:
-        cur = c.execute(
-            "SELECT model, SUM(in_tokens), SUM(out_tokens), SUM(cost_krw),"
-            "       COUNT(*), SUM(cached_tokens) FROM calls "
-            "WHERE ts >= ? GROUP BY model",
-            (start_iso,),
-        )
-        rows = cur.fetchall()
-        cur2 = c.execute(
-            "SELECT purpose, SUM(cost_krw), COUNT(*) FROM calls "
-            "WHERE ts >= ? GROUP BY purpose",
-            (start_iso,),
-        )
-        purpose_rows = cur2.fetchall()
-    by_model = {}
-    total = 0.0
-    calls = 0
-    total_in = 0
-    total_cached = 0
-    for model, in_tok, out_tok, cost, n, cached_tok in rows:
-        by_model[model] = {
-            "in": int(in_tok or 0),
-            "out": int(out_tok or 0),
-            "cost": float(cost or 0.0),
-            "calls": int(n or 0),
-            "cached": int(cached_tok or 0),
-        }
-        total += float(cost or 0.0)
-        calls += int(n or 0)
-        total_in += int(in_tok or 0)
-        total_cached += int(cached_tok or 0)
-    by_purpose = {
-        (purpose or "unknown"): {
-            "cost": float(cost or 0.0),
-            "calls": int(n or 0),
-        }
-        for purpose, cost, n in purpose_rows
-    }
+    with _SINCE_LOCK:
+        with _conn() as c:
+            hi = c.execute("SELECT MAX(rowid) FROM calls").fetchone()[0] or 0
+            st = _SINCE.get(start_iso)
+            if st is None or hi < st["rowid"]:
+                st = {"rowid": 0, "model": {}, "purpose": {}}
+                _SINCE[start_iso] = st
+                while len(_SINCE) > _SINCE_MAX_KEYS:
+                    _SINCE.pop(next(iter(_SINCE)))
+            lo = st["rowid"]
+            if hi > lo:
+                for model, i, o, k, n, ca in c.execute(
+                        "SELECT model, SUM(in_tokens), SUM(out_tokens), "
+                        "SUM(cost_krw), COUNT(*), SUM(cached_tokens) "
+                        "FROM calls WHERE rowid > ? AND rowid <= ? "
+                        "AND ts >= ? GROUP BY model", (lo, hi, start_iso)):
+                    m = st["model"].setdefault(
+                        model, {"in": 0, "out": 0, "cost": 0.0, "calls": 0,
+                                "cached": 0})
+                    m["in"] += int(i or 0)
+                    m["out"] += int(o or 0)
+                    m["cost"] += float(k or 0.0)
+                    m["calls"] += int(n or 0)
+                    m["cached"] += int(ca or 0)
+                for purpose, k, n in c.execute(
+                        "SELECT purpose, SUM(cost_krw), COUNT(*) FROM calls "
+                        "WHERE rowid > ? AND rowid <= ? AND ts >= ? "
+                        "GROUP BY purpose", (lo, hi, start_iso)):
+                    pp = st["purpose"].setdefault(
+                        purpose or "unknown", {"cost": 0.0, "calls": 0})
+                    pp["cost"] += float(k or 0.0)
+                    pp["calls"] += int(n or 0)
+                st["rowid"] = hi
+        by_model = {k: dict(v) for k, v in st["model"].items()}
+        by_purpose = {k: dict(v) for k, v in st["purpose"].items()}
+    total = sum(v["cost"] for v in by_model.values())
+    calls = sum(v["calls"] for v in by_model.values())
+    total_in = sum(v["in"] for v in by_model.values())
+    total_cached = sum(v["cached"] for v in by_model.values())
     return {"by_model": by_model, "by_purpose": by_purpose,
             "total_krw": total, "calls": calls,
             "total_in": total_in, "total_cached": total_cached}

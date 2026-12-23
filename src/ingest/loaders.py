@@ -1341,13 +1341,13 @@ def _page_is_blank(img_bytes: bytes, existing_text: str) -> bool:
         img = Image.open(_io.BytesIO(img_bytes)).convert("L")
     except Exception:
         return False
-    pixels = list(img.getdata())
-    if not pixels:
+    # histogram() counts in C. list(img.getdata()) built ~1M Python ints
+    # per page (holding the GIL — see 「씹힘」) just to sample 1% of them.
+    hist = img.histogram()
+    total = sum(hist)
+    if not total:
         return False
-    # Sample to keep the scan cheap on 1275×1650-ish images.
-    sample = pixels[::100]
-    white = sum(1 for p in sample if p >= 240)
-    return white / len(sample) >= 0.95
+    return sum(hist[240:]) / total >= 0.95
 
 
 def _ocr_pdf_pages(path: Path, max_pages: int = 80, dpi: int = OCR_DPI,
@@ -1548,8 +1548,12 @@ async def load_pdf_async(path: Path, on_stage=None) -> tuple[str, str, str | Non
 
 
 async def ocr_pdf_pages_async(path: Path, start_page: int, max_pages: int,
-                              dpi: int = 150) -> str:
-    """Async wrapper around _ocr_pdf_pages used by extend_pdf_ocr."""
+                              dpi: int = OCR_DPI) -> str:
+    """Async wrapper around _ocr_pdf_pages used by extend_pdf_ocr.
+
+    dpi follows OCR_DPI (Cost defaults: 100) like the auto-OCR path — it
+    was hard-coded 150 here: 2.25× the pixels per page, and a page image
+    that never matched the auto path's OCR cache entry."""
     return await asyncio.to_thread(
         _ocr_pdf_pages, path, max_pages=max_pages, dpi=dpi,
         start_page=start_page,
@@ -1595,6 +1599,20 @@ async def ocr_image_async(img_bytes: bytes, mime_type: str = "image/jpeg") -> st
     return await asyncio.to_thread(_ocr_image, img_bytes, mime_type)
 
 
+def _no_think(types, model: str) -> dict:
+    """thinking_budget=0 for a transcription/extraction call. 2.5 Flash
+    thinks by default and thinking tokens bill at the OUTPUT rate (and
+    eat max_output_tokens), while transcription gains nothing from it —
+    _transcribe_youtube_url already did this; the audio/video calls
+    below didn't. Pro can't disable thinking (min 128) → untouched."""
+    if "pro" in (model or ""):
+        return {}
+    try:
+        return {"thinking_config": types.ThinkingConfig(thinking_budget=0)}
+    except Exception:
+        return {}
+
+
 def _transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg",
                       model: str | None = None, max_tokens: int = 8192,
                       purpose: str = "ingest") -> str:
@@ -1636,6 +1654,7 @@ def _transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg",
             config=types.GenerateContentConfig(
                 temperature=0.0,
                 max_output_tokens=max_tokens,
+                **_no_think(types, model),
             ),
         )
         _cost.record_resp(model, resp, purpose=purpose)
@@ -1736,6 +1755,7 @@ def _transcribe_video(video_bytes: bytes, mime_type: str = "video/mp4") -> str:
             config=types.GenerateContentConfig(
                 temperature=0.0,
                 max_output_tokens=8192,
+                **_no_think(types, config.ANSWER_MODEL),
             ),
         )
         with _cost.stage("video"):
@@ -1850,7 +1870,8 @@ def _transcribe_video_file(path: str, mime_type: str = "video/mp4") -> str:
                     model=config.ANSWER_MODEL,
                     contents=[part, types.Part.from_text(text=prompt)],
                     config=types.GenerateContentConfig(
-                        temperature=0.0, max_output_tokens=8192),
+                        temperature=0.0, max_output_tokens=8192,
+                        **_no_think(types, config.ANSWER_MODEL)),
                 )
                 with _cost.stage("video"):
                     _cost.record_resp(config.ANSWER_MODEL, resp,

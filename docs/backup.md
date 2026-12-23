@@ -4,8 +4,10 @@
 7일 동안 잃을 수 있는 **작고 유니크한 KB 상태**(★/메모/알람 마크, Q&A·노트·
 KG·위키·비용 이력)를 **매일 GCS 버킷으로** 따로 백업한다. 거의 0원(수~수십 MB).
 
-- 포함: `data/`의 sqlite db(marks/qna/notes/kg/kg_ignored/cost/meta/pending),
-  모든 상태 JSON(`*.json`), `data/wiki/` 마크다운.
+- 포함: `data/`의 sqlite db(marks/qna/notes/kg/kg_ignored/cost/meta/pending/
+  bookmarks, `alpha/signals.db`), 모든 상태 JSON(`*.json`), `data/wiki/` 마크다운,
+  `data/notes/*.md`(학습노트 **본문** — 2026-12-23 전까지 빠져 있었음),
+  `data/bookmarks/*.md`, `data/alpha/ir_events.csv`.
 - 제외: `data/chroma`(임베딩 — 큼 + 재임베딩으로 복구 가능), `data/files`(재취득 가능).
 - 일관성: sqlite는 온라인 `.backup`+`serialize()`로 안전 사본(WAL 중에도 무손상).
 - 봇 `daily_backup` 잡이 매일 ~04:00 KST 자동 실행(APScheduler, 신규 cron 없음).
@@ -67,6 +69,8 @@ mkdir -p /tmp/restore && tar -xzf /tmp/restore.tar.gz -C /tmp/restore
 - `db/*.db` → `~/Thesis/data/`로 복사(봇 정지 상태에서)
 - `json/*` → `~/Thesis/data/`
 - `wiki/` → `~/Thesis/data/wiki/`
+- `notes/` → `~/Thesis/data/notes/`, `bookmarks/` → `~/Thesis/data/bookmarks/`
+- `db/alpha/signals.db` → `~/Thesis/data/alpha/`, `files/alpha/ir_events.csv` → `~/Thesis/data/alpha/`
 - `chroma`는 백업에 없음 → 복원 후 재임베딩(`/reembed` 등)으로 재생성.
 
 ## 비활성화

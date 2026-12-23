@@ -260,15 +260,23 @@ async def hybrid(query: str, k: int = config.TOP_K) -> list[dict]:
         cid = h["id"]
         if cid in hit_by_id:
             continue
-        try:
-            idx = int(cid.rsplit(":", 1)[1])
-        except Exception:
-            idx = 0
+        # Ids are "<doc>:<n>" (chunk), "<doc>:s" (summary, pipeline.py)
+        # and "<doc>:ocr-<page>:<n>" (/ocr_extend). The summary used to
+        # parse as chunk 0 and an OCR-extension chunk as chunk <n>, so
+        # _expand_context spliced unrelated early chunks onto them.
+        tail = cid.rsplit(":", 1)[-1]
+        if tail in ("s", "-1"):
+            kind, idx = "summary", -1
+        elif ":ocr-" in cid:
+            kind, idx = "chunk", -1    # own sequence — no ±1 neighbour
+        else:
+            try:
+                kind, idx = "chunk", int(tail)
+            except ValueError:
+                kind, idx = "chunk", -1
         hit_by_id[cid] = {
             "id": cid, "text": h["text"],
-            "metadata": {"doc_id": h["doc_id"],
-                         "kind": "summary" if idx == -1 else "chunk",
-                         "idx": idx},
+            "metadata": {"doc_id": h["doc_id"], "kind": kind, "idx": idx},
         }
 
     # RRF: sum of 1/(k + rank) across every ranking a hit appears in.

@@ -854,16 +854,29 @@ def _pre_signature() -> str | None:
         return None
 
 
+# Floor between two full builds. meta.db's row count is in the
+# pre-signature, so during ingest it moved on nearly every 15s tick and
+# _build_payload (9–13s of CPU, in the bot process) ran back to back —
+# even when the final sha came out the same. A map of ~3,400 topics
+# doesn't need to be fresher than this; the first tick after the gap
+# picks the change up (_LAST_PRE is left stale until then).
+_MIN_GAP_SEC = int(os.getenv("UNIVERSE_MIN_GAP_SEC", "600"))
+_LAST_BUILD = 0.0
+
+
 def render_universe(token: str) -> int:
     """Write data/dashboard/<token>/universe/index.html. Returns 1 if
     (re)written, 0 when skipped (no data / inputs unchanged)."""
-    global _LAST_SIG, _LAST_PRE
+    global _LAST_SIG, _LAST_PRE, _LAST_BUILD
     out_file = (Path(config.DATA_DIR) / "dashboard" / token
                 / "universe" / "index.html")
     _t0 = time.monotonic()
     pre = _pre_signature()
     if pre is not None and pre == _LAST_PRE and out_file.exists():
         return 0
+    if out_file.exists() and _t0 - _LAST_BUILD < _MIN_GAP_SEC:
+        return 0
+    _LAST_BUILD = _t0
     payload = _build_payload()
     if payload is None:
         return 0

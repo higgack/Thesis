@@ -188,7 +188,12 @@ def _kst(ts: str, naive_is_utc: bool) -> str:
 # ------------------------------------------------------------ helpers ---
 
 _TRACKING_PARAMS = re.compile(
-    r"^(utm_\w+|fbclid|gclid|igshid|si|feature|ref|ref_src|s|t)$", re.I)
+    r"^(utm_\w+|fbclid|gclid|igshid|si|feature|ref|ref_src)$", re.I)
+# X/Twitter share params. Stripping s/t on EVERY host merged different
+# pages — forum `viewtopic.php?t=123` vs `?t=456`, search `/?s=a` vs `?s=b`
+# — into one url_key, so the second link was never saved.
+_X_SHARE_PARAMS = re.compile(r"^(s|t)$", re.I)
+_X_HOSTS = ("x.com", "twitter.com", "mobile.twitter.com", "mobile.x.com")
 _YT_RE = re.compile(
     r"(?:youtube\.com/watch\?(?:.*&)?v=|youtu\.be/|youtube\.com/shorts/|"
     r"youtube\.com/embed/|youtube\.com/live/)([\w-]{11})")
@@ -212,8 +217,10 @@ def url_key(url: str) -> str:
         host = host[4:]
     if host.startswith("m.") and host[2:] in ("blog.naver.com",):
         host = host[2:]
+    is_x = host in _X_HOSTS
     q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
-         if not _TRACKING_PARAMS.match(k)]
+         if not _TRACKING_PARAMS.match(k)
+         and not (is_x and _X_SHARE_PARAMS.match(k))]
     path = p.path.rstrip("/")
     return urlunparse(("", host, path, "", urlencode(q), "")).lstrip("/")
 

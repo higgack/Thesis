@@ -342,7 +342,33 @@ def _dm_text(rows: list[tuple] | list[dict]) -> str:
         link = _item_link(r)
         if link:
             lines.append(f"  🔗 {_esc(link)}")
-    return "\n".join(lines)
+    return _fit_dm(lines)
+
+
+_DM_LIMIT = 3900   # Telegram caps a message at 4096; keep edit headroom
+
+
+def _fit_dm(lines: list[str]) -> str:
+    """Up to _MAX_URLS items, each with a title, status line and an
+    URL-encoded dashboard link, could pass 4096 chars — the send then
+    failed (only logged) and reply_id stayed 0, so the copy job had no
+    message to edit. Drop the per-item links first, then cut items."""
+    text = "\n".join(lines)
+    if len(text) <= _DM_LIMIT:
+        return text
+    lines = [ln for ln in lines if not ln.startswith("  🔗 ")]
+    text = "\n".join(lines)
+    if len(text) <= _DM_LIMIT:
+        return text + "\n(항목 링크는 대시보드 🔖 Links에서)"
+    out, n_items = [], sum(1 for ln in lines if ln.startswith("• "))
+    shown = 0
+    for ln in lines:
+        if ln.startswith("• ") and len("\n".join(out)) > _DM_LIMIT - 300:
+            break
+        if ln.startswith("• "):
+            shown += 1
+        out.append(ln)
+    return "\n".join(out) + f"\n… 외 {n_items - shown}개 (대시보드 🔖 Links)"
 
 
 async def handle_post(msg, ctx: ContextTypes.DEFAULT_TYPE) -> None:

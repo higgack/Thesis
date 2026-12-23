@@ -129,6 +129,19 @@ def claim_pending(limit: int = 1) -> list[dict]:
     return out
 
 
+def fail_stale_running() -> int:
+    """On bot startup, end 'running' rows a restart orphaned. Unlike
+    dash_ingest these are NOT put back to pending: a re-run re-pays the
+    whole Q&A / command, and the page that asked may be long closed. The
+    browser polling it gets an error instead of a spinner forever."""
+    with _conn() as c:
+        cur = c.execute(
+            "UPDATE queries SET status='error', "
+            "error='봇 재시작으로 중단됨 — 다시 보내줘', done_ts=? "
+            "WHERE status='running'", (_now(),))
+        return cur.rowcount
+
+
 def release(qid: int) -> None:
     """Put a claimed row back to pending (e.g. deferred under memory
     pressure) so a later tick retries it."""

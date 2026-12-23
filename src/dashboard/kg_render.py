@@ -30,6 +30,8 @@ _INITIAL_EDGE_LIMIT = 1200
 # against ~2.6ms for this whole fingerprint — roughly 300x cheaper
 # than the work it guards. Mirrors universe_render's _pre_signature().
 _LAST_SIG: str | None = None
+_MIN_GAP_SEC = int(os.getenv("KG_PAGE_MIN_GAP_SEC", "120"))
+_LAST_BUILD = 0.0
 
 
 def _pre_signature() -> str | None:
@@ -612,6 +614,18 @@ def render_kg(token: str) -> int:
     # never freeze the page permanently.
     if sig is not None and sig == _LAST_SIG and out_file.exists():
         return 0
+    # Edge inserts during ingest changed the signature on nearly every
+    # 15s tick → ~1s of SQL (stats/top_entities/histogram) per tick.
+    # Hold data-only changes to one render per _MIN_GAP_SEC; a ★/memo
+    # edit (marks.db — the last two signature parts) still renders now.
+    global _LAST_BUILD
+    import time as _time
+    _now = _time.monotonic()
+    if (sig is not None and _LAST_SIG is not None and out_file.exists()
+            and sig.split("-")[-2:] == _LAST_SIG.split("-")[-2:]
+            and _now - _LAST_BUILD < _MIN_GAP_SEC):
+        return 0
+    _LAST_BUILD = _now
     try:
         from ..store import kg
         st = kg.stats()

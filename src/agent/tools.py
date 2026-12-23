@@ -135,17 +135,24 @@ async def search_my_brain(query: str, k: int = 10) -> dict:
         )
         all_hits_lists = [h for h in all_hits_lists if isinstance(h, list)]
 
+    # Interleave by rank (original's #1, variant A's #1, variant B's #1,
+    # original's #2, …). Walking list by list meant the original query
+    # alone filled k distinct docs whenever it had them, so the paid
+    # variant searches (expansion + 2 embeds + 2 reranks) never
+    # contributed a single hit.
     seen_docs: set[str] = set()
     merged: list[dict] = []
-    for hits in all_hits_lists:
-        for h in hits:
+    depth = max((len(hl) for hl in all_hits_lists), default=0)
+    for rank in range(depth):
+        for hits in all_hits_lists:
+            if rank >= len(hits) or len(merged) >= k:
+                continue
+            h = hits[rank]
             doc_id = h["metadata"]["doc_id"]
             if doc_id in seen_docs:
                 continue
             seen_docs.add(doc_id)
             merged.append(h)
-            if len(merged) >= k:
-                break
         if len(merged) >= k:
             break
 

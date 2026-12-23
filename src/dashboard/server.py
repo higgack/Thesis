@@ -352,7 +352,11 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             raw = path.read_bytes()
         except OSError:
-            self.send_error(404, "아직 생성 전 (과거 데이터 적재 중)")
+            # reason phrase goes into the latin-1 status line —
+            # Korean there raised UnicodeEncodeError and dropped the
+            # connection; the Korean text belongs in the body (explain).
+            self.send_error(404, "not generated yet",
+                            "아직 생성 전 (과거 데이터 적재 중)")
             return
         ctype = ("text/csv; charset=utf-8" if name.endswith(".csv")
                  else "application/json; charset=utf-8")
