@@ -1482,7 +1482,7 @@ OCR'd pages per file). This line said `AUTO_CAP=7` until 2026-12-24: the 7
 was the notes cap, reached through a `getattr` fallback on a name loaders
 never had, and the RAG knob was 0 all along.
 
-**Notes and wiki rewrites run on the owner's Claude subscription**
+**Notes, wiki rewrites and Q&A answers run on the owner's Claude subscription**
 (2026-12-24, owner: "난 지금 옮기고 싶어", Pro plan with unused quota;
 separately billed API keys were refused). `src/llm/claude_sub.py` runs
 `claude -p` once and falls back to Gemini on any failure, so
@@ -1496,8 +1496,15 @@ separately billed API keys were refused). `src/llm/claude_sub.py` runs
 - Quota spent → 30-min pause on Gemini, silent. Token refused → 6h pause +
   one actionable alert (hourly job). Calls are booked at ₩0 under
   `claude-*`, so the wiki ₩ cap no longer limits rewrites Claude does.
-- Embeddings, ingest summaries, KG and Q&A stay on Gemini (Claude has no
-  embedding model; summaries/KG are far too many calls for a plan).
+- **Q&A answers too** (owner 2026-12-24, for quality; Q&A cost was ~₩25/mo):
+  Gemini still picks and runs the tools, then `agent._claude_answer` writes
+  the final text from the tool results. Gemini's own text is kept as the
+  fallback, so don't remove that step to save time. /deep and an approved
+  Pro run stay on Gemini Pro. Own slot (`_ANSWER_SLOT`), ≤240s, inside the
+  bot's 600s guard.
+- Embeddings, ingest summaries and KG stay on Gemini (Claude has no
+  embedding model; summaries/KG are far too many calls for a plan: KG was
+  24,150 calls in 30 days vs ~900 for notes+wiki).
 
 **Reviewed 2026-11-08, owner kept everything as is.** 7-day `/cost` (first
 run listing every purpose): ₩16,604 = ingest ₩7,001 (₩1/doc) · wiki

@@ -6,7 +6,8 @@ unused quota instead of paid Gemini. `complete_ex` runs Claude Code
 `gemini.complete_ex` whenever that gives no usable text: CLI or token
 missing, login refused, quota spent, timeout, cut-off or badly shaped
 output. So nothing here can make a note or page fail that Gemini would
-have written.
+have written. `try_claude` is the same without the fallback, for a caller that
+already holds a Gemini text (the Q&A agent).
 
 Needs CLAUDE_CODE_OAUTH_TOKEN in `.env` (from `claude setup-token`; the
 same token the stock bot uses) and the host's Claude Code install mounted
@@ -47,6 +48,8 @@ _LOGIN_PAUSE_SEC = 6 * 3600
 _MIN_OUTPUT_TOKENS = 32768  # thinking counts against the output cap too
 
 _SLOTS = asyncio.Semaphore(2)  # ~125MB and little CPU per process
+# A person is waiting on an answer: don't queue it behind a note or wiki page.
+_ANSWER_SLOT = asyncio.Semaphore(1)
 _paused_until = 0.0
 _login_failed_for = ""   # fingerprint of a refused token, for the alert
 
@@ -88,8 +91,10 @@ def _pause(sec: float) -> None:
     _paused_until = time.monotonic() + sec
 
 
-async def _run(system: str, user: str, max_tokens: int, purpose: str) -> str:
+async def _run(system: str, user: str, max_tokens: int, purpose: str,
+               limit: float | None = None) -> str:
     global _login_failed_for
+    limit = TIMEOUT_SEC if limit is None else limit
     exe, token = _binary(), _token()
     if not exe:
         raise _Unusable("Claude Code install not found")
@@ -117,9 +122,9 @@ async def _run(system: str, user: str, max_tokens: int, purpose: str) -> str:
             start_new_session=True)
         try:
             out, err = await asyncio.wait_for(
-                proc.communicate(user.encode("utf-8")), TIMEOUT_SEC)
+                proc.communicate(user.encode("utf-8")), limit)
         except asyncio.TimeoutError:
-            raise _Unusable(f"no answer in {TIMEOUT_SEC:.0f}s") from None
+            raise _Unusable(f"no answer in {limit:.0f}s") from None
         finally:
             # Also reached when the caller is cancelled: never leave the
             # child running and spending quota.
@@ -158,6 +163,42 @@ async def _run(system: str, user: str, max_tokens: int, purpose: str) -> str:
     return text
 
 
+async def try_claude(
+    system: str, user: str, max_tokens: int = 1024, purpose: str = "unknown",
+    ok: Callable[[str], bool] | None = None, *, answer: bool = False,
+    wait: float = _WAIT_SEC, limit: float | None = None,
+) -> str | None:
+    """One Claude reply, or None when it gave nothing usable (logged).
+    `answer` uses the slot kept for live questions; `wait` and `limit` cap
+    the seconds spent queueing and writing."""
+    if (not _token() or os.getenv("CLAUDE_SUB_ENABLED", "1") == "0"
+            or time.monotonic() < _paused_until):
+        return None
+    slots = _ANSWER_SLOT if answer else _SLOTS
+    try:
+        try:
+            await asyncio.wait_for(slots.acquire(), wait)
+        except asyncio.TimeoutError:
+            raise _Unusable("no free slot") from None
+        try:
+            if time.monotonic() < _paused_until:
+                raise _Unusable("paused while waiting")
+            t0 = time.monotonic()
+            text = await _run(system, user, max_tokens, purpose, limit)
+        finally:
+            slots.release()
+        if not text or (ok and not ok(text)):
+            raise _Unusable(f"wrong format ({len(text)} chars)")
+        log.info("claude_sub: %s done in %.0fs (%d chars)", purpose,
+                 time.monotonic() - t0, len(text))
+        return text
+    except _Unusable as e:
+        log.warning("claude_sub: %s → Gemini: %s", purpose, e)
+    except Exception:
+        log.exception("claude_sub: %s → Gemini", purpose)
+    return None
+
+
 async def complete_ex(
     model: str, system: str, user: str, max_tokens: int = 1024,
     temperature: float = 0.2, purpose: str = "unknown", timeout: float = 60,
@@ -166,29 +207,9 @@ async def complete_ex(
     """Same contract as gemini.complete_ex. `model`, `temperature` and
     `timeout` describe the Gemini fallback; `ok` rejects a Claude reply
     that lacks the format the caller needs."""
-    if (_token() and os.getenv("CLAUDE_SUB_ENABLED", "1") != "0"
-            and time.monotonic() >= _paused_until):
-        try:
-            try:
-                await asyncio.wait_for(_SLOTS.acquire(), _WAIT_SEC)
-            except asyncio.TimeoutError:
-                raise _Unusable("no free slot") from None
-            try:
-                if time.monotonic() < _paused_until:
-                    raise _Unusable("paused while waiting")
-                t0 = time.monotonic()
-                text = await _run(system, user, max_tokens, purpose)
-            finally:
-                _SLOTS.release()
-            if not text or (ok and not ok(text)):
-                raise _Unusable(f"wrong format ({len(text)} chars)")
-            log.info("claude_sub: %s done in %.0fs (%d chars)", purpose,
-                     time.monotonic() - t0, len(text))
-            return text, False
-        except _Unusable as e:
-            log.warning("claude_sub: %s → Gemini: %s", purpose, e)
-        except Exception:
-            log.exception("claude_sub: %s → Gemini", purpose)
+    text = await try_claude(system, user, max_tokens, purpose, ok)
+    if text is not None:
+        return text, False
     return await gemini.complete_ex(
         model, system, user, max_tokens=max_tokens, temperature=temperature,
         purpose=purpose, timeout=timeout)
