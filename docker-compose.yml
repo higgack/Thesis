@@ -36,6 +36,10 @@ services:
       # ~/alpha_campaigns/<name>) — read-only, shown in the same section.
       # Same rule: create the host folder as the VM user before deploy.
       - ../alpha_campaigns:/app/alpha_campaigns:ro
+      # Claude Code as installed on the host (~/.local/share/claude/versions),
+      # used by src/llm/claude_sub.py with the subscription token. The whole
+      # folder, so a host-side update is picked up without a recreate.
+      - ../.local/share/claude:/opt/claude:ro
     restart: unless-stopped
     # Sized for the LIVE VM = e2-highmem-2 (2 vCPU, 16 GB RAM — upgraded
     # 2026-07-05 from e2-standard-2/8GB). The corpus outgrew the old box:

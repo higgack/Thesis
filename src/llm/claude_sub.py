@@ -1,0 +1,194 @@
+"""Write a text on the owner's Claude subscription, else on Gemini.
+
+Owner request 2026-12-24: notes and wiki rewrites use the Pro plan's
+unused quota instead of paid Gemini. `complete_ex` runs Claude Code
+(`claude -p`) once, signed in with the plan's token, and falls back to
+`gemini.complete_ex` whenever that gives no usable text: CLI or token
+missing, login refused, quota spent, timeout, cut-off or badly shaped
+output. So nothing here can make a note or page fail that Gemini would
+have written.
+
+Needs CLAUDE_CODE_OAUTH_TOKEN in `.env` (from `claude setup-token`; the
+same token the stock bot uses) and the host's Claude Code install mounted
+at /opt/claude (docker-compose.yml). Off switch: CLAUDE_SUB_ENABLED=0.
+
+The child gets an environment built from scratch: an ANTHROPIC_API_KEY
+would be used — and billed — before the plan, and the bot's other secrets
+are none of its business. Tools, settings, MCP and CLAUDE.md are all off:
+the source text is other people's writing and must not be able to act.
+Never add `--bare`: it ignores the subscription login.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable
+
+from ..store import cost
+from . import gemini
+
+log = logging.getLogger(__name__)
+
+MODEL = os.getenv("CLAUDE_SUB_MODEL", "claude-sonnet-5-6")
+EFFORT = os.getenv("CLAUDE_SUB_EFFORT", "medium")
+TIMEOUT_SEC = float(os.getenv("CLAUDE_SUB_TIMEOUT_SEC", "420"))
+_WAIT_SEC = 300          # longest wait for a free slot, then Gemini
+_LIMIT_PAUSE_SEC = 1800  # quota spent: ask again in 30 min
+_LOGIN_PAUSE_SEC = 6 * 3600
+_MIN_OUTPUT_TOKENS = 32768  # thinking counts against the output cap too
+
+_SLOTS = asyncio.Semaphore(2)  # ~125MB and little CPU per process
+_paused_until = 0.0
+_login_failed_for = ""   # fingerprint of a refused token, for the alert
+
+_LOGIN_RE = re.compile(r"/login|logged? ?in|authenticat|oauth", re.I)
+_LIMIT_RE = re.compile(
+    r"(usage|session|weekly|rate|spend\w*|\d-hour)[ -]limit|limit reached"
+    r"|hit your|extra usage|credit", re.I)
+
+
+class _Unusable(Exception):
+    """Claude gave nothing we can use; the message says why."""
+
+
+def _token() -> str:
+    return (os.getenv("CLAUDE_CODE_OAUTH_TOKEN") or "").strip()
+
+
+def _binary() -> str | None:
+    """Newest version in the mounted install (the host updates it), else
+    whatever is on PATH."""
+    root = Path(os.getenv("CLAUDE_SUB_DIR", "/opt/claude")) / "versions"
+    try:
+        found = [p for p in root.iterdir()
+                 if p.is_file() and os.access(p, os.X_OK)]
+        if found:
+            return str(max(found, key=lambda p: p.stat().st_mtime))
+    except OSError:
+        pass
+    return shutil.which("claude")
+
+
+def login_problem() -> str:
+    """Id of a token that was refused (stable per token), or ''."""
+    return _login_failed_for
+
+
+def _pause(sec: float) -> None:
+    global _paused_until
+    _paused_until = time.monotonic() + sec
+
+
+async def _run(system: str, user: str, max_tokens: int, purpose: str) -> str:
+    global _login_failed_for
+    exe, token = _binary(), _token()
+    if not exe:
+        raise _Unusable("Claude Code install not found")
+    with tempfile.TemporaryDirectory(prefix="claude_sub_") as td:
+        home, cwd = Path(td) / "home", Path(td) / "cwd"
+        home.mkdir()
+        cwd.mkdir()
+        sysfile = Path(td) / "system.txt"
+        sysfile.write_text(system, encoding="utf-8")
+        env = {"HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin",
+               "LANG": "C.UTF-8", "CLAUDE_CODE_OAUTH_TOKEN": token,
+               "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+               "DISABLE_AUTOUPDATER": "1",
+               "CLAUDE_CODE_MAX_OUTPUT_TOKENS":
+                   str(max(max_tokens, _MIN_OUTPUT_TOKENS))}
+        if os.getenv("CLAUDE_SUB_TEST_BASE_URL"):  # stub server, tests only
+            env["ANTHROPIC_BASE_URL"] = os.environ["CLAUDE_SUB_TEST_BASE_URL"]
+        proc = await asyncio.create_subprocess_exec(
+            exe, "-p", "--output-format", "json", "--model", MODEL,
+            "--effort", EFFORT, "--system-prompt-file", str(sysfile),
+            "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+            "--disable-slash-commands", "--no-session-persistence",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, env=env, cwd=str(cwd),
+            start_new_session=True)
+        try:
+            out, err = await asyncio.wait_for(
+                proc.communicate(user.encode("utf-8")), TIMEOUT_SEC)
+        except asyncio.TimeoutError:
+            raise _Unusable(f"no answer in {TIMEOUT_SEC:.0f}s") from None
+        finally:
+            # Also reached when the caller is cancelled: never leave the
+            # child running and spending quota.
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+    try:
+        d = json.loads(out)
+        text = str(d.get("result") or "").strip()
+    except (ValueError, AttributeError):
+        raise _Unusable(
+            f"unreadable reply (exit {proc.returncode}): "
+            + (err or out).decode("utf-8", "replace").strip()[:160]) from None
+    if d.get("is_error") or proc.returncode:
+        status = d.get("api_error_status")
+        if status == 429 or _LIMIT_RE.search(text):
+            _pause(_LIMIT_PAUSE_SEC)
+        elif status in (401, 403) or _LOGIN_RE.search(text):
+            _pause(_LOGIN_PAUSE_SEC)
+            _login_failed_for = hashlib.sha256(token.encode()).hexdigest()[:8]
+        raise _Unusable(f"{text[:160] or 'error'} (HTTP {status or '-'})")
+    _login_failed_for = ""
+    u = d.get("usage") or {}
+    # Priced at ₩0 (it is the plan's quota); recorded for the call counts.
+    await asyncio.to_thread(
+        cost.record, MODEL,
+        sum(int(u.get(k) or 0) for k in (
+            "input_tokens", "cache_creation_input_tokens",
+            "cache_read_input_tokens")),
+        int(u.get("output_tokens") or 0), purpose)
+    if d.get("stop_reason") not in ("end_turn", "stop_sequence"):
+        raise _Unusable(f"stopped early ({d.get('stop_reason')})")
+    return text
+
+
+async def complete_ex(
+    model: str, system: str, user: str, max_tokens: int = 1024,
+    temperature: float = 0.2, purpose: str = "unknown", timeout: float = 60,
+    ok: Callable[[str], bool] | None = None,
+) -> tuple[str, bool]:
+    """Same contract as gemini.complete_ex. `model`, `temperature` and
+    `timeout` describe the Gemini fallback; `ok` rejects a Claude reply
+    that lacks the format the caller needs."""
+    if (_token() and os.getenv("CLAUDE_SUB_ENABLED", "1") != "0"
+            and time.monotonic() >= _paused_until):
+        try:
+            try:
+                await asyncio.wait_for(_SLOTS.acquire(), _WAIT_SEC)
+            except asyncio.TimeoutError:
+                raise _Unusable("no free slot") from None
+            try:
+                if time.monotonic() < _paused_until:
+                    raise _Unusable("paused while waiting")
+                t0 = time.monotonic()
+                text = await _run(system, user, max_tokens, purpose)
+            finally:
+                _SLOTS.release()
+            if not text or (ok and not ok(text)):
+                raise _Unusable(f"wrong format ({len(text)} chars)")
+            log.info("claude_sub: %s done in %.0fs (%d chars)", purpose,
+                     time.monotonic() - t0, len(text))
+            return text, False
+        except _Unusable as e:
+            log.warning("claude_sub: %s → Gemini: %s", purpose, e)
+        except Exception:
+            log.exception("claude_sub: %s → Gemini", purpose)
+    return await gemini.complete_ex(
+        model, system, user, max_tokens=max_tokens, temperature=temperature,
+        purpose=purpose, timeout=timeout)

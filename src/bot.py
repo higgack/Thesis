@@ -2289,11 +2289,11 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 [URL전용] benineb9·getfeed: naver/youtube/t.me 자동, 그외=알림
 [제목필터] insidertracking: 레딧 분석만
 
-<b>【7. 모델】</b> Embed gemini-embedding-001 · Lite flash-lite · 답변 flash · /deep pro · 캐시 1h
+<b>【7. 모델】</b> Embed gemini-embedding-001 · flash-lite · 답변 flash · /deep pro · 노트/위키 Claude
 
 <b>【8. Retry】</b> 자동1회→/failed(🔁3회후폐기) · in_flight→자동재개
 
-<b>【9. 문제해결】</b> 막힘→/queue_panic · CPU 과부하→자동재시작"""
+<b>【9. 문제해결】</b> 막힘→/queue_panic · CPU과부하→재시작"""
 
 
 # Detailed multi-section guide for the patent suite. Kept separate
@@ -2765,6 +2765,7 @@ KG 관계(실선)·공유 문서(점선), 토픽 수에 비례해 강한 순으�
 • 요약/메타/번역: gemini-2.5-flash-lite (₩140/1M in, ₩420/1M out)
   - 503 에러시 flash 로 자동 fallback
 • 답변: gemini-2.5-flash · /deep 만 gemini-2.5-pro (₩1,750/1M)
+• 노트·위키 정리: Claude 구독 먼저(₩0), 한도·오류면 gemini-2.5-flash
 • Vision: flash-lite, DPI 100, OCR_AUTO_CAP=0
 • 답변 1h 캐시 (200건 LRU) · 번역 30k+ 자동 배치
 • 자동 dedup 6단 (source/URL/file_hash/text_hash/body_hash/title 정규화) → ₩0
@@ -2839,7 +2840,7 @@ WIKI_ENABLED=0(Chroma/meta.db 안 건드려 끄면 기존 RAG 그대로) · 상�
 체화</b>하는 개인 노트 시스템. 전용 학습 채널에 자료(URL·PDF·유튜브·PPT·워드·
 텍스트)를 올리면 봇이 <b>노트 형태로 재구성</b>(요약 아님: 한 줄 요지·개념
 지도(Mermaid)·정리·표·수식·핵심용어)해서 대시보드에 쌓는다. 매일 알아서 읽어
-되새김질하는 용도. 노트당 flash 합성 ~₩수(파싱 무료, OCR 페이지만 유료).
+되새김질하는 용도. 노트 합성은 Claude 구독으로 ₩0, 안 되면 Gemini flash ~₩수십(파싱 무료, OCR 페이지만 유료).
 자동 분류는 없다 — 새 노트는 <b>미분류</b>로 들어오고 대시보드 종류 배지로 직접 옮긴다.
 채널에서 /notes_guide 입력 시 사용법을 채널에 게시(핀 고정용).
 
@@ -3444,8 +3445,8 @@ DB 엔진(LSM Tree), 이벤트 소싱, 위키피디아 편집 모델 등에서 �
 ━━━━━━━━━━━━━━━━━━━━━━
 
 • <b>Append</b>: ₩0 (문자열 이어붙이기, LLM 없음)
-• <b>Consolidation</b>: ~₩55/회 (입력 25K자 + 출력 12K 토큰)
-• <b>신규 토픽 초기화</b>: ~₩25/회
+• <b>Consolidation·신규 토픽</b>: Claude 구독으로 ₩0
+• 구독 한도가 찼거나 오류면 Gemini가 대신 씀: ~₩55/회, 신규 ~₩25/회
 • 일일 예산: <b>₩2,000</b> (.env WIKI_DAILY_BUDGET_KRW · 초과 시 중단, 자료는 큐 보존, 다음날 재개)
 
 예시: 하루 12토픽 배치 중 10개 append(₩0) + 2개 consolidation(₩110) = <b>₩110/일</b>
@@ -3642,7 +3643,9 @@ async def cmd_usage(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         by_today = today["by_model"]
         cost_lines = []
         for m in ("gemini-2.5-pro", "gemini-2.5-flash",
-                  "gemini-2.5-flash-lite", "gemini-embedding-001"):
+                  "gemini-2.5-flash-lite", "gemini-embedding-001",
+                  "claude-sonnet-5-6", "claude-opus-5-6",
+                  "claude-haiku-5-5"):
             if m in by_today:
                 d = by_today[m]
                 cost_lines.append(
@@ -12984,7 +12987,19 @@ async def _resend_unacked_alerts(ctx: ContextTypes.DEFAULT_TYPE):
     24h gets re-sent with the same [✅ 확인] button. Telegram dedups
     visually by the new send_message id so the user sees a fresh
     bubble each day until they tap."""
+    from .llm import claude_sub
     from .store import notify_acks
+    bad = claude_sub.login_problem()
+    if bad:
+        await _send_actionable_alert(
+            ctx, f"claude_login_{bad}",
+            "🔑 <b>Claude 구독 로그인이 거절됐어</b>\n"
+            "노트·위키는 지금 Gemini(유료)로 쓰고 있어. 토큰이 만료됐거나 "
+            "취소된 것 같아.\n\nVM에서 <code>~/.local/bin/claude setup-token"
+            "</code>으로 새로 만들어 <code>~/Thesis/.env</code>의 "
+            "CLAUDE_CODE_OAUTH_TOKEN 값을 바꾼 뒤 "
+            "<code>cd ~/Thesis &amp;&amp; docker compose up -d "
+            "--force-recreate bot</code>")
     try:
         due = await asyncio.to_thread(notify_acks.list_due)
     except Exception:
@@ -15521,7 +15536,9 @@ async def _dash_ingest_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
             if target == "note":
                 from .notes import channel as _nc
                 nid = await asyncio.wait_for(
-                    _nc.ingest_url(url), timeout=_EXT_INGEST_TIMEOUT_SEC)
+                    # Claude, then the Gemini fallback, must both fit.
+                    _nc.ingest_url(url),
+                    timeout=max(_EXT_INGEST_TIMEOUT_SEC, 1200))
                 if nid:
                     await asyncio.to_thread(dash_ingest.complete, rid, "done", f"note:{nid}")
                     await _notify_ext_ingest(ctx, owner, label, url[:60], True)

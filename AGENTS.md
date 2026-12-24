@@ -1476,6 +1476,23 @@ OCR'd pages per file). This line said `AUTO_CAP=7` until 2026-12-24: the 7
 was the notes cap, reached through a `getattr` fallback on a name loaders
 never had, and the RAG knob was 0 all along.
 
+**Notes and wiki rewrites run on the owner's Claude subscription**
+(2026-12-24, owner: "난 지금 옮기고 싶어", Pro plan with unused quota;
+separately billed API keys were refused). `src/llm/claude_sub.py` runs
+`claude -p` once and falls back to Gemini on any failure, so
+`ANSWER_MODEL` above is still what they cost when Claude is unavailable.
+- Token `CLAUDE_CODE_OAUTH_TOKEN` in the VM `.env` (same one as
+  `~/stock/.env`, one shared quota: Stock's briefs use it too); CLI =
+  the host's `~/.local/share/claude`, mounted read-only. No token = Gemini.
+  `CLAUDE_SUB_ENABLED=0` turns it off. Default model Sonnet 5.6.
+- Never pass `ANTHROPIC_API_KEY` to that child (billed before the plan) and
+  never use `--bare` (ignores the plan login).
+- Quota spent → 30-min pause on Gemini, silent. Token refused → 6h pause +
+  one actionable alert (hourly job). Calls are booked at ₩0 under
+  `claude-*`, so the wiki ₩ cap no longer limits rewrites Claude does.
+- Embeddings, ingest summaries, KG and Q&A stay on Gemini (Claude has no
+  embedding model; summaries/KG are far too many calls for a plan).
+
 **Reviewed 2026-11-08, owner kept everything as is.** 7-day `/cost` (first
 run listing every purpose): ₩16,604 = ingest ₩7,001 (₩1/doc) · wiki
 ₩4,240 (flash, ₩23/call) · notes ₩3,645 (flash, ₩36/note) · KG ₩1,598

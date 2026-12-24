@@ -53,6 +53,10 @@ _PRICES_USD = {
     "gemini-2.5-flash":        {"in": 0.30,  "out":  2.50, "audio_in": 1.00},
     "gemini-2.5-flash-lite":   {"in": 0.10,  "out":  0.40, "audio_in": 0.30},
     "gemini-embedding-001":    {"in": 0.15,  "out":  0.00},
+    # Claude runs on the owner's subscription (llm/claude_sub.py): no bill.
+    "claude-sonnet-5-6":       {"in": 0.0,   "out":  0.00},
+    "claude-opus-5-6":         {"in": 0.0,   "out":  0.00},
+    "claude-haiku-5-5":        {"in": 0.0,   "out":  0.00},
 }
 
 _DB_PATH = config.DATA_DIR / "cost.db"

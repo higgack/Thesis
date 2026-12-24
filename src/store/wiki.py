@@ -1898,7 +1898,7 @@ def _append_docs(topic: str, existing: str, docs: list[dict]) -> dict:
 async def _consolidate_topic(topic: str, existing: str, docs: list[dict]) -> dict:
     """LLM consolidation — rewrites the page thematically. Runs only
     when the page exceeds CONSOLIDATION_CHARS or on first creation."""
-    from ..llm.gemini import complete_ex
+    from ..llm.claude_sub import complete_ex
     user = _build_merge_user(topic, existing, docs)
     model = _flag("WIKI_MERGE_MODEL", None) or config.ANSWER_MODEL
     max_tokens = int(_flag("WIKI_MERGE_MAX_TOKENS", 12000))
@@ -1913,6 +1913,10 @@ async def _consolidate_topic(topic: str, existing: str, docs: list[dict]) -> dic
             # A full-page rewrite outlives the 60s default; the abandoned
             # request could still be billed (2026-12-24).
             timeout=300,
+            # A Claude rewrite that would trip the loss guard below goes to
+            # Gemini instead of straight to the append fallback.
+            ok=lambda t: bool(_META_RE.search(t))
+            and len(t) >= len(existing) * 0.5,
         )
     except Exception as e:
         # str(TimeoutError()) is empty — name the type or /wiki_failed
@@ -2572,7 +2576,7 @@ async def reintegrate_contradictions(progress_cb=None) -> dict:
     progress_cb: async (done, total) — 5페이지마다 호출 (텔레그램 진행
     표시용). 실패해도 본 작업은 계속."""
     import asyncio as _aio
-    from ..llm.gemini import complete_ex
+    from ..llm.claude_sub import complete_ex
 
     res = await _aio.to_thread(lint, 30, False)
     topics = list(res.get("contradictions") or [])
@@ -2608,6 +2612,7 @@ async def reintegrate_contradictions(progress_cb=None) -> dict:
                     temperature=0.2,
                     purpose="wiki_fix",
                     timeout=240,
+                    ok=lambda t: len(t) >= len(page) * 0.5,
                 )
             except Exception as e:
                 log.warning("wiki fix LLM failed for %s: %s", topic, e)

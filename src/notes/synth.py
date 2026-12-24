@@ -10,7 +10,7 @@ inside a JSON string is fragile — LaTeX backslashes alone break
 `json.loads`. Marker sections (===TITLE===/===NOTE===/===QUESTIONS===)
 sidestep all escaping, so math-heavy notes parse reliably.
 
-Uses `gemini.complete` on ANSWER_MODEL (flash).
+Uses the Claude subscription (llm/claude_sub.py), else ANSWER_MODEL (flash).
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import time
 from datetime import datetime, timezone, timedelta
 
 from .. import config
-from ..llm import gemini
+from ..llm import claude_sub
 from ..store import cost as _cost
 
 log = logging.getLogger(__name__)
@@ -360,10 +360,10 @@ async def synthesize(source_type: str, source_ref: str, raw_text: str,
         (note_md, sections, cost_krw, runaway), or None when the call
         failed or the output was too short to salvage."""
         try:
-            out = await gemini.complete(
+            out, _capped = await claude_sub.complete_ex(
                 config.ANSWER_MODEL, system, user,
                 max_tokens=32768, temperature=temp, purpose="note_synth",
-                timeout=300)
+                timeout=300, ok=lambda t: "===NOTE===" in t)
         except Exception as e:
             log.warning("note synth call failed: %s", str(e)[:160])
             return None
