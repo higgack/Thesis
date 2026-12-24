@@ -126,7 +126,7 @@ Preflight covers Python mechanics only — trace shell/cron/Telegram by hand:
 3. stdlib·기존 의존성으로 되나? (새 패키지 추가는 최후)
 4. 한 줄/최소 diff로 되나?
 5. 그제서야 최소 구현
-- 부분 수정(Edit) > 통짜 파일 재생성. bot.py(~16.3k줄, 2026-12-23) 통독
+- 부분 수정(Edit) > 통짜 파일 재생성. bot.py(~16.6k줄, 2026-12-24) 통독
   금지 — Grep/Explore(quick)로 필요한 함수만. 이 숫자는 이제
   `preflight.sh` 섹션 9가 실제 줄 수와 대조한다(문서만 낡는 걸 막으려고).
 - 설명은 결론 먼저, 필요한 만큼만; 안 갈 선택지 나열 금지.
@@ -1373,6 +1373,16 @@ Account `01A847-50A403-149C08` ("결제계정-2"), $300 / 90 days. Projects
     stock bots also embed. **Fixed 2026-12-05:** `embed.py` now records
     that count (one priced row per call). `cost.py` now uses FX 1,343 and
     a cached-input rate of 0.10, which is Vertex's 2.5 rate (it was 0.25).
+  - **A Gemini timeout is final inside `complete_ex`** (2026-12-24, owner
+    request): no resend, no fallback model — the abandoned request may be
+    billed. It covers `TimeoutError` AND the SDK's own `ReadTimeout`
+    (`GENAI_TIMEOUT_MS`, 300s — a caller with timeout=300 can hit either);
+    `ConnectTimeout` still retries (never reached the server). Each one is
+    booked by `cost.record_timeout` as an upper-bound estimate (`priced=2`,
+    detail `…timeout_est`), inside the normal totals and daily budgets,
+    shown on its own ⏱ line in /usage and /cost. Later retries are the
+    callers': wiki queue (3 failed batches → /wiki_failed), ingest retry
+    queue (once). Not covered: `agent.py`, OCR/STT, `embed.py`.
   - **Stage `summary_retry`** (2026-12-23) = the second summary call
     paid when the combined summary+metadata JSON fails. A reply whose
     summary text can be salvaged (`_salvage_summary`) no longer pays it;

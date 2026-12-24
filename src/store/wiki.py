@@ -1910,11 +1910,17 @@ async def _consolidate_topic(topic: str, existing: str, docs: list[dict]) -> dic
             max_tokens=max_tokens,
             temperature=0.2,
             purpose="wiki",
+            # A full-page rewrite outlives the 60s default; the abandoned
+            # request could still be billed (2026-12-24).
+            timeout=300,
         )
     except Exception as e:
-        log.warning("wiki consolidate LLM failed for %s: %s", topic, e)
+        # str(TimeoutError()) is empty — name the type or /wiki_failed
+        # shows a blank reason.
+        err = str(e)[:120] or type(e).__name__
+        log.warning("wiki consolidate LLM failed for %s: %s", topic, err)
         return {"topic": topic, "ok": False, "docs": len(docs),
-                "contradictions": 0, "error": str(e)[:120]}
+                "contradictions": 0, "error": err}
     page, meta = _parse_merge(raw)
     _NON_KOEN = re.compile(r"[^\x00-\x7F가-힣ㄱ-ㅎㅏ-ㅣ]")
     def _resolve_ref(m: re.Match) -> str:

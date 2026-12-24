@@ -2351,7 +2351,7 @@ doc_id 4자 이상 또는 키워드로 매치되는 문서의 본문 dump.
 봇 실시간 상태 (in-flight · 큐 길이 · retry · pending · orphan).
 
 <b>/usage</b>
-누적 Q&amp;A 횟수 + 비용 추정.
+누적 Q&amp;A 횟수 + 비용 추정. ⏱ 줄 = 시간 초과로 포기한 요청의 추정 비용(최대치, 합계에 포함).
 
 <b>/cost</b>
 일별/월별 비용 (cost.db 기반) — 용도별 전 항목(ingest·wiki·KG·노트·번역…) 비싼 순 분해.
@@ -3626,6 +3626,7 @@ async def cmd_usage(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 "mtd": cost.month_to_date_krw(),
                 "daily": cost.daily_breakdown(7),
                 "unpriced": cost.unpriced_today(),
+                "est": cost.estimated_krw(1),
             }
         snap = await asyncio.to_thread(_gather_usage)
         s = snap["s"]
@@ -3669,6 +3670,13 @@ async def cmd_usage(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             unpriced_line = (
                 f"\n    ⚠️ 가격 미상  {snap['unpriced']}콜 "
                 "(응답에 usage_metadata 없음 — 비용 합계에서 빠짐)"
+            )
+
+        est = snap.get("est") or {}
+        if est.get("calls"):
+            unpriced_line += (
+                f"\n    ⏱ 시간 초과 추정치  {est['calls']}콜 "
+                f"₩{est['krw']:,.0f} (오늘 합계에 포함, 실제 청구액 아님 — 최대치)"
             )
 
         cache_line = ""
@@ -3755,8 +3763,9 @@ async def cmd_cost(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     async with _SustainedTyping(update, ctx):
         def _gather_cost():
             return (cost.today_krw(), cost.period_krw(7),
-                    cost.month_to_date_krw(), cost.daily_breakdown(14))
-        today, week, mtd, daily = await asyncio.to_thread(_gather_cost)
+                    cost.month_to_date_krw(), cost.daily_breakdown(14),
+                    cost.estimated_krw(7))
+        today, week, mtd, daily, est7 = await asyncio.to_thread(_gather_cost)
 
         # Daily average over the last 7 days; project monthly at that rate.
         # Also derive a "remaining days × today's rate" forecast so a spiky
@@ -3772,6 +3781,10 @@ async def cmd_cost(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             for label, krw, calls in _purpose_rows(week.get("by_purpose") or {})
         ]
         purpose_block = "\n".join(purpose_lines) or "  (데이터 없음)"
+        if est7["calls"]:
+            purpose_block += (
+                f"\n  ⏱ 이 중 시간 초과 추정치: ₩{est7['krw']:,.0f}"
+                f"  ({est7['calls']}콜, 실제 청구액 아님 — 최대치)")
 
         max_cost = max((d["cost"] for d in daily), default=0.0)
         daily_lines = []
@@ -4561,6 +4574,7 @@ async def _handle_translate(ctx, chat_id: int, doc_id: str, q) -> None:
                 max_tokens=32768,
                 temperature=0.2,
                 purpose="translate",
+                timeout=300,
             )
             translated = (resp or "").strip()
         else:
@@ -4595,6 +4609,7 @@ async def _handle_translate(ctx, chat_id: int, doc_id: str, q) -> None:
                         max_tokens=32768,
                         temperature=0.2,
                         purpose="translate",
+                        timeout=300,
                     )
                 return (r or "").strip()
 

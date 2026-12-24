@@ -37,6 +37,19 @@ def _is_overloaded(exc: BaseException) -> bool:
     return any(m in s for m in _OVERLOAD_MARKERS)
 
 
+def is_call_timeout(exc: BaseException) -> bool:
+    """True when we gave up on a request the server had already received.
+
+    Two shapes: our own wait_for (TimeoutError), and the SDK's network
+    timeout (config.make_genai_client, 300s) which surfaces as ReadTimeout
+    from httpx or httpx2 — matched by name so neither is imported here. A
+    caller with timeout=300 can hit either one first. ConnectTimeout is
+    deliberately NOT included: that request never arrived, so it costs
+    nothing and stays on the normal retry path."""
+    return (isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+            or type(exc).__name__ == "ReadTimeout")
+
+
 def _chain_for(model: str) -> list[str]:
     chain = [model]
     seen = {model}
@@ -119,6 +132,13 @@ async def complete_ex(
     OVERWRITE something with the result must check it — a rewrite cut
     off at the token cap looks like a shorter valid rewrite and
     silently destroys whatever it replaced.
+
+    A timeout is NOT retried here and does not move to the next model
+    (2026-12-24): the abandoned request may still be billed, and the same
+    prompt usually times out again, so three tries could cost three full
+    answers for nothing. It is booked as an ESTIMATE
+    (cost.record_timeout) and raised; every caller either degrades or has
+    its own later retry (wiki queue, ingest retry queue).
     """
     chain = _chain_for(model)
     last_err: BaseException | None = None
@@ -151,6 +171,14 @@ async def complete_ex(
                 return text, capped
             except Exception as e:
                 last_err = e
+                if is_call_timeout(e):
+                    est = cost.record_timeout(
+                        m, system + user, max_tokens, purpose=purpose)
+                    log.warning(
+                        "gemini timeout after %.0fs — not retried "
+                        "(model=%s, purpose=%s, up to ₩%.1f booked as "
+                        "estimate)", timeout, m, purpose, est)
+                    raise
                 if _is_overloaded(e):
                     log.warning("model %s overloaded (%s); switching", m,
                                 str(e)[:120])

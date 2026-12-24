@@ -222,16 +222,21 @@ def _normalize(model: str) -> str:
 
 def record(model: str, in_tokens: int = 0, out_tokens: int = 0,
            purpose: str = "unknown", cached_tokens: int = 0,
-           priced: bool = True, audio_tokens: int = 0) -> float:
+           priced: bool = True, audio_tokens: int = 0,
+           estimated: bool = False) -> float:
     """Persist one call. `purpose` is a free-form tag used for
     breakdowns ('ingest' vs 'query', etc.). `cached_tokens` is the
     cache-hit slice of `in_tokens` (billed at CACHED_INPUT_RATE).
-    Returns the KRW cost it added so callers can log / surface it
-    inline. Swallow all errors — billing tracking must never break a
+    `estimated` marks a guessed cost (stored as priced=2, detail suffixed
+    "timeout_est"). Returns the KRW cost it added so callers can log /
+    surface it inline. Swallow all errors — billing tracking must never break a
     user request."""
     try:
         cost = _price_krw(_normalize(model), in_tokens, out_tokens,
                           cached_tokens, audio_tokens)
+        detail = _DETAIL.get()
+        if estimated:
+            detail = f"{detail}:timeout_est" if detail else "timeout_est"
         # DB 기록보다 먼저 더한다 — 기록이 실패해도 돈은 이미 나갔다.
         acc = _RUN_COST.get()
         if acc is not None:
@@ -245,7 +250,7 @@ def record(model: str, in_tokens: int = 0, out_tokens: int = 0,
                 (datetime.utcnow().isoformat(timespec="seconds"),
                  _normalize(model), int(in_tokens), int(out_tokens), cost,
                  purpose or "unknown", int(cached_tokens),
-                 1 if priced else 0, _DETAIL.get()),
+                 2 if estimated else (1 if priced else 0), detail),
             )
         return cost
     except Exception:
@@ -253,12 +258,51 @@ def record(model: str, in_tokens: int = 0, out_tokens: int = 0,
         return 0.0
 
 
+def _guess_tokens(text: str) -> int:
+    """Rough token count without a tokenizer: ASCII ≈ 4 chars/token,
+    everything else (Korean) ≈ 0.7 token/char. Plain chars/4 came out at
+    half the billed count for our Korean text (see embed.py)."""
+    ascii_n = sum(1 for ch in text if ch < "\x80")
+    return int(ascii_n / 4 + (len(text) - ascii_n) * 0.7)
+
+
+def record_timeout(model: str, prompt: str, max_tokens: int,
+                   purpose: str = "unknown") -> float:
+    """Book a request we gave up on. No usage_metadata ever arrives, so
+    this is an UPPER-BOUND estimate: guessed input tokens plus the full
+    output cap. Whether Google bills an abandoned request is not visible
+    from here; over-counting is the safe side for the daily budgets.
+    Marked priced=2 so it can always be told apart from real figures."""
+    try:
+        return record(model, _guess_tokens(prompt or ""), int(max_tokens or 0),
+                      purpose, estimated=True)
+    except Exception:
+        log.exception("cost timeout estimate failed")
+        return 0.0
+
+
+def estimated_krw(days: int = 1) -> dict:
+    """{"krw", "calls"} of timeout estimates over the last `days` KST days
+    (today included). Already INSIDE the normal totals — shown separately
+    so a guess is never read as a measured cost."""
+    try:
+        first = datetime.now(KST).date() - timedelta(days=days - 1)
+        start = _kst_day_start_utc(first).isoformat(timespec="seconds")
+        with _conn() as c:
+            row = c.execute(
+                "SELECT COALESCE(SUM(cost_krw),0), COUNT(*) FROM calls "
+                "WHERE ts >= ? AND priced = 2", (start,)).fetchone()
+        return {"krw": float(row[0] or 0.0), "calls": int(row[1] or 0)}
+    except Exception:
+        return {"krw": 0.0, "calls": 0}
+
+
 def last_call(purpose: str) -> dict | None:
     """Most recent recorded call for a `purpose` tag — lets a caller
     surface the exact KRW cost of the call it just made (real token
     counts, not an estimate). Low-concurrency callers only.
 
-    Priced rows only. An unpriced row (no usage_metadata) carries zeros,
+    Priced rows only (priced=1; timeout estimates are 2). An unpriced row (no usage_metadata) carries zeros,
     and the one caller — notes/synth.py — treats any returned dict as
     the real figure and skips its own token estimate, so letting one
     through would stamp a note's cost as ₩0 instead of estimating it."""

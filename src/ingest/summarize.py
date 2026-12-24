@@ -5,7 +5,7 @@ import logging
 import os
 import re
 
-from ..llm.gemini import complete
+from ..llm.gemini import complete, is_call_timeout
 from .. import config
 from ..store import cost as _cost
 from .chunker import token_len, split
@@ -295,6 +295,10 @@ async def _combined_call(title: str, body: str, doc_type: str) -> tuple[str, dic
         else:
             reason = "no JSON object"
     except Exception as e:
+        # A second call right after a timeout is the immediate resend
+        # complete_ex() refuses; let the ingest retry queue handle it.
+        if is_call_timeout(e):
+            raise
         reason = f"{type(e).__name__}: {e}"
     salvaged = _salvage_summary(resp)
     if salvaged:
