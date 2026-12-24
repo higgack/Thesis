@@ -40,6 +40,8 @@ from . import gemini
 log = logging.getLogger(__name__)
 
 MODEL = os.getenv("CLAUDE_SUB_MODEL", "claude-sonnet-5-6")
+# Q&A answers only (owner 2026-12-24): few calls, and quality shows there.
+ANSWER_MODEL = os.getenv("CLAUDE_SUB_ANSWER_MODEL", "claude-opus-5-6")
 EFFORT = os.getenv("CLAUDE_SUB_EFFORT", "medium")
 TIMEOUT_SEC = float(os.getenv("CLAUDE_SUB_TIMEOUT_SEC", "420"))
 _WAIT_SEC = 300          # longest wait for a free slot, then Gemini
@@ -50,7 +52,8 @@ _MIN_OUTPUT_TOKENS = 32768  # thinking counts against the output cap too
 _SLOTS = asyncio.Semaphore(2)  # ~125MB and little CPU per process
 # A person is waiting on an answer: don't queue it behind a note or wiki page.
 _ANSWER_SLOT = asyncio.Semaphore(1)
-_paused_until = 0.0
+# Per model: Opus can run out while Sonnet still has quota.
+_paused_until: dict[str, float] = {}
 _login_failed_for = ""   # fingerprint of a refused token, for the alert
 
 _LOGIN_RE = re.compile(r"/login|logged? ?in|authenticat|oauth", re.I)
@@ -60,7 +63,12 @@ _LIMIT_RE = re.compile(
 
 
 class _Unusable(Exception):
-    """Claude gave nothing we can use; the message says why."""
+    """Claude gave nothing we can use; the message says why. `retry` = the
+    API refused this model, so another one may still answer."""
+
+    def __init__(self, why: str, retry: bool = False):
+        super().__init__(why)
+        self.retry = retry
 
 
 def _token() -> str:
@@ -86,13 +94,16 @@ def login_problem() -> str:
     return _login_failed_for
 
 
-def _pause(sec: float) -> None:
-    global _paused_until
-    _paused_until = time.monotonic() + sec
+def _pause(model: str, sec: float) -> None:
+    _paused_until[model] = time.monotonic() + sec
+
+
+def _ready(model: str) -> bool:
+    return time.monotonic() >= _paused_until.get(model, 0.0)
 
 
 async def _run(system: str, user: str, max_tokens: int, purpose: str,
-               limit: float | None = None) -> str:
+               limit: float | None = None, model: str = MODEL) -> str:
     global _login_failed_for
     limit = TIMEOUT_SEC if limit is None else limit
     exe, token = _binary(), _token()
@@ -113,7 +124,7 @@ async def _run(system: str, user: str, max_tokens: int, purpose: str,
         if os.getenv("CLAUDE_SUB_TEST_BASE_URL"):  # stub server, tests only
             env["ANTHROPIC_BASE_URL"] = os.environ["CLAUDE_SUB_TEST_BASE_URL"]
         proc = await asyncio.create_subprocess_exec(
-            exe, "-p", "--output-format", "json", "--model", MODEL,
+            exe, "-p", "--output-format", "json", "--model", model,
             "--effort", EFFORT, "--system-prompt-file", str(sysfile),
             "--tools", "", "--strict-mcp-config", "--setting-sources", "",
             "--disable-slash-commands", "--no-session-persistence",
@@ -143,17 +154,21 @@ async def _run(system: str, user: str, max_tokens: int, purpose: str,
             + (err or out).decode("utf-8", "replace").strip()[:160]) from None
     if d.get("is_error") or proc.returncode:
         status = d.get("api_error_status")
+        login = False
         if status == 429 or _LIMIT_RE.search(text):
-            _pause(_LIMIT_PAUSE_SEC)
+            _pause(model, _LIMIT_PAUSE_SEC)
         elif status in (401, 403) or _LOGIN_RE.search(text):
-            _pause(_LOGIN_PAUSE_SEC)
+            login = True
+            for m in {MODEL, ANSWER_MODEL}:
+                _pause(m, _LOGIN_PAUSE_SEC)
             _login_failed_for = hashlib.sha256(token.encode()).hexdigest()[:8]
-        raise _Unusable(f"{text[:160] or 'error'} (HTTP {status or '-'})")
+        raise _Unusable(f"{text[:160] or 'error'} (HTTP {status or '-'})",
+                        retry=not login)
     _login_failed_for = ""
     u = d.get("usage") or {}
     # Priced at ₩0 (it is the plan's quota); recorded for the call counts.
     await asyncio.to_thread(
-        cost.record, MODEL,
+        cost.record, model,
         sum(int(u.get(k) or 0) for k in (
             "input_tokens", "cache_creation_input_tokens",
             "cache_read_input_tokens")),
@@ -167,31 +182,46 @@ async def try_claude(
     system: str, user: str, max_tokens: int = 1024, purpose: str = "unknown",
     ok: Callable[[str], bool] | None = None, *, answer: bool = False,
     wait: float = _WAIT_SEC, limit: float | None = None,
-) -> str | None:
-    """One Claude reply, or None when it gave nothing usable (logged).
-    `answer` uses the slot kept for live questions; `wait` and `limit` cap
-    the seconds spent queueing and writing."""
+) -> tuple[str, str] | None:
+    """(text, model that wrote it), or None when Claude gave nothing usable
+    (logged). `answer` = a live question: its own slot, and ANSWER_MODEL
+    first, then MODEL when that one is refused (quota, unavailable). `wait`
+    and `limit` cap the seconds spent queueing and writing."""
+    models = list(dict.fromkeys([ANSWER_MODEL, MODEL] if answer else [MODEL]))
     if (not _token() or os.getenv("CLAUDE_SUB_ENABLED", "1") == "0"
-            or time.monotonic() < _paused_until):
+            or not any(map(_ready, models))):
         return None
     slots = _ANSWER_SLOT if answer else _SLOTS
+    limit = TIMEOUT_SEC if limit is None else limit
     try:
         try:
             await asyncio.wait_for(slots.acquire(), wait)
         except asyncio.TimeoutError:
             raise _Unusable("no free slot") from None
         try:
-            if time.monotonic() < _paused_until:
-                raise _Unusable("paused while waiting")
             t0 = time.monotonic()
-            text = await _run(system, user, max_tokens, purpose, limit)
+            last = _Unusable("paused while waiting")
+            for model in models:
+                if not _ready(model):
+                    continue
+                try:
+                    text = await _run(system, user, max_tokens, purpose,
+                                      limit - (time.monotonic() - t0), model)
+                    break
+                except _Unusable as e:
+                    last = _Unusable(f"{model}: {e}")
+                    if not e.retry:
+                        raise last from None
+                    log.warning("claude_sub: %s %s", purpose, last)
+            else:
+                raise last
         finally:
             slots.release()
         if not text or (ok and not ok(text)):
-            raise _Unusable(f"wrong format ({len(text)} chars)")
-        log.info("claude_sub: %s done in %.0fs (%d chars)", purpose,
-                 time.monotonic() - t0, len(text))
-        return text
+            raise _Unusable(f"{model}: wrong format ({len(text)} chars)")
+        log.info("claude_sub: %s done by %s in %.0fs (%d chars)", purpose,
+                 model, time.monotonic() - t0, len(text))
+        return text, model
     except _Unusable as e:
         log.warning("claude_sub: %s → Gemini: %s", purpose, e)
     except Exception:
@@ -207,9 +237,9 @@ async def complete_ex(
     """Same contract as gemini.complete_ex. `model`, `temperature` and
     `timeout` describe the Gemini fallback; `ok` rejects a Claude reply
     that lacks the format the caller needs."""
-    text = await try_claude(system, user, max_tokens, purpose, ok)
-    if text is not None:
-        return text, False
+    got = await try_claude(system, user, max_tokens, purpose, ok)
+    if got:
+        return got[0], False
     return await gemini.complete_ex(
         model, system, user, max_tokens=max_tokens, temperature=temperature,
         purpose=purpose, timeout=timeout)

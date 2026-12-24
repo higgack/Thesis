@@ -2289,7 +2289,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 [URL전용] benineb9·getfeed: naver/youtube/t.me 자동, 그외=알림
 [제목필터] insidertracking: 레딧 분석만
 
-<b>【7. 모델】</b> Embed gemini-embedding-001 · flash-lite · /deep pro · 답변/노트/위키 Claude
+<b>【7. 모델】</b> Embed gemini-embedding-001 · flash-lite · /deep pro · 답변 Opus·노트/위키 Sonnet
 
 <b>【8. Retry】</b> 자동1회→/failed(🔁3회후폐기) · in_flight→자동재개
 
@@ -2380,7 +2380,7 @@ append. query·expected_sources 자동, expected_facts는 비워둠(네가 채�
 대화 메모리 초기화 (7턴 유지). 토픽 어긋났을 때 / 새 주제로 넘어갈 때.
 
 <b>/deep &lt;질문&gt;</b>
-Gemini 2.5 Pro 강제 사용. 기본 답변은 Claude(안 되면 Flash), /deep 만 Pro (비용 ~4배,
+Gemini 2.5 Pro 강제 사용. 기본 답변은 Claude Opus(안 되면 Sonnet → Flash), /deep 만 Pro (비용 ~4배,
 정확도/추론 강함). 실제로 든 비용은 대시보드 Q&amp;A 카드의 ₩ 표시
 (검색·임베딩·합성 전부 합계, 같은 질문 1시간 내 재질문은 캐시라 ₩0).
 언제: 복잡한 다단계 추론 · 다수 자료 종합 비판 검토 · 수치 audit 필요.
@@ -2764,8 +2764,8 @@ KG 관계(실선)·공유 문서(점선), 토픽 수에 비례해 강한 순으�
 • 임베딩: gemini-embedding-001 (₩200/1M tokens, 청크 캐시)
 • 요약/메타/번역: gemini-2.5-flash-lite (₩140/1M in, ₩420/1M out)
   - 503 에러시 flash 로 자동 fallback
-• 답변: 자료 찾기는 gemini-2.5-flash, 글은 Claude 구독(₩0) — 안 되면 flash 글 그대로 · /deep 만 gemini-2.5-pro (₩1,750/1M)
-• 노트·위키 정리: Claude 구독 먼저(₩0), 한도·오류면 gemini-2.5-flash
+• 답변: 자료 찾기는 gemini-2.5-flash, 글은 Claude Opus 구독(₩0) — 한도면 Sonnet, 안 되면 flash 글 그대로 · /deep 만 gemini-2.5-pro (₩1,750/1M)
+• 노트·위키 정리: Claude Sonnet 구독 먼저(₩0), 한도·오류면 gemini-2.5-flash
 • Vision: flash-lite, DPI 100, OCR_AUTO_CAP=0
 • 답변 1h 캐시 (200건 LRU) · 번역 30k+ 자동 배치
 • 자동 dedup 6단 (source/URL/file_hash/text_hash/body_hash/title 정규화) → ₩0

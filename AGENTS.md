@@ -1499,7 +1499,9 @@ separately billed API keys were refused). `src/llm/claude_sub.py` runs
 - **Q&A answers too** (owner 2026-12-24, for quality; Q&A cost was ~₩25/mo):
   Gemini still picks and runs the tools, then `agent._claude_answer` writes
   the final text from the tool results. Gemini's own text is kept as the
-  fallback, so don't remove that step to save time. /deep and an approved
+  fallback, so don't remove that step to save time. Model = **Opus 5.6**
+  (`CLAUDE_SUB_ANSWER_MODEL`, owner same day; notes/wiki stay on Sonnet), then
+  Sonnet when Opus is refused; quota pauses are per model. /deep and an approved
   Pro run stay on Gemini Pro. Own slot (`_ANSWER_SLOT`), ≤240s, inside the
   bot's 600s guard.
 - Embeddings, ingest summaries and KG stay on Gemini (Claude has no

@@ -799,8 +799,8 @@ def _claude_prompt(state: dict) -> str:
     return "\n\n".join(out)
 
 
-async def _claude_answer(state: dict, model: str) -> str | None:
-    """The final answer from the Claude subscription, or None → keep
+async def _claude_answer(state: dict, model: str) -> tuple[str, str] | None:
+    """(final answer, model) from the Claude subscription, or None → keep
     Gemini's. Not for /deep or an approved Pro run: the owner picked (and
     pays for) that model there."""
     tools = set(state["tool_calls"])
@@ -1089,7 +1089,7 @@ async def _loop(state: dict) -> dict:
             # Gemini's text stays as the fallback, so a Claude failure costs
             # time but never the answer.
             if claude := await _claude_answer(state, model):
-                answer, model = claude, claude_sub.MODEL
+                answer, model = claude
             if not answer:
                 # No tool calls AND no text — the model handed back a
                 # candidate with nothing in it. Most likely MAX_TOKENS
@@ -1207,13 +1207,13 @@ async def _loop(state: dict) -> dict:
 
     if claude := await _claude_answer(state, model):
         return {
-            "text": claude,
+            "text": claude[0],
             "sources": sources,
             "source_urls": source_urls,
             "tool_calls": tool_calls,
             "steps": MAX_STEPS,
-            "model": claude_sub.MODEL,
-            "warning": await _verify(message, claude, sources),
+            "model": claude[1],
+            "warning": await _verify(message, claude[0], sources),
         }
 
     final = await asyncio.wait_for(
