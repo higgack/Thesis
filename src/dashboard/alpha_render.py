@@ -6,6 +6,11 @@ themselves. Static `<token>/alpha/index.html`, rewritten only when
 data/alpha/signals.db moved or the KST hour changed (the windows are
 date-relative). All numbers come from src/analysis/signals.py; this file
 only lays them out. Colours are design tokens only (DESIGN.md).
+
+Layout (owner 2026-12-24: "유효한 것만 보여지게, 설명은 모두 접는 방식"): only
+⭐ 지금 유효한 것 is open. Everything else is a closed <details>, and its
+summary line carries the state (counts, ⚠️), so nothing that needs a look
+is hidden without a trace. Don't put prose back outside a fold.
 """
 from __future__ import annotations
 
@@ -46,11 +51,25 @@ gap:10px;margin:18px 0}
 padding:12px 14px;box-shadow:var(--shadow)}
 .card .label{font-size:12px;color:var(--muted)}
 .card .value{font-size:20px;font-weight:600;color:var(--heading);margin-top:2px}
-.camp{margin:10px 0}
+.camp{margin:8px 0;box-shadow:none}
+details.sec{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+padding:0 18px;margin:10px 0;box-shadow:var(--shadow)}
+details.sec[open]{padding-bottom:16px}
+details.sec>summary,details.camp>summary{color:var(--heading);font-size:15px;
+font-weight:600}
+details.sec>summary{padding:13px 0}
+details.camp>summary{font-size:14px}
+.peek{font-size:12.5px;font-weight:400;color:var(--muted);margin-left:8px}
+td.sum{text-align:left;color:var(--muted);font-size:12px;padding-top:14px;
+white-space:normal}
+td.off{color:var(--muted)}
+@media(max-width:560px){section,details.sec{padding-left:12px;padding-right:12px}
+table.valid td,table.valid th{padding-left:4px;padding-right:4px}
+table.valid td.name{min-width:90px}}
 section{background:var(--panel);border:1px solid var(--border);border-radius:12px;
 padding:16px 18px;margin:16px 0;box-shadow:var(--shadow)}
 section h2{font-size:17px;margin:0 0 4px;color:var(--heading)}
-section .help{font-size:12.5px;color:var(--muted);margin:0 0 12px}
+section .help,details.sec .help{font-size:12.5px;color:var(--muted);margin:0 0 12px}
 .tw{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:13.5px}
 th,td{padding:6px 8px;border-bottom:1px solid var(--border-soft);text-align:right;
@@ -77,7 +96,7 @@ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5p
 background:var(--panel-alt);border-radius:6px}
 code{padding:1px 5px} pre{padding:10px 12px;overflow-x:auto;margin:6px 0}
 .empty{color:var(--muted);font-size:13.5px}
-section h3{font-size:14.5px;margin:16px 0 6px;color:var(--heading)}
+section h3,details.sec h3{font-size:14.5px;margin:16px 0 6px;color:var(--heading)}
 details{margin-top:10px} summary{cursor:pointer;color:var(--accent);font-size:13.5px}
 pre.doc{white-space:pre-wrap;word-break:break-word;max-height:480px;overflow-y:auto}
 .flag{display:inline-block;font-size:11px;font-weight:600;color:var(--warning-text);
@@ -180,34 +199,39 @@ _STRAT_NOTE = ("전략·묶음 설명: stock 레포 "
                "<code>research/alpha_lab/STRATEGIES.md</code>")
 
 
+def _fold(title: str, peek: str, body: str) -> str:
+    """One closed section. `peek` (HTML) is all that shows until it is opened."""
+    return (f"<details class='sec'><summary>{title}<span class='peek'>{peek}</span>"
+            f"</summary>{body}</details>")
+
+
 def _lab_html() -> str:
-    """🧪 실험 결과 — never lets odd runner data stop the whole page."""
+    """🧪 언급 신호 실험 — never lets odd runner data stop the whole page."""
     try:
         return _lab_html_body()
     except Exception:
         log.exception("alpha lab section render failed")
-        return ("<section><h2>🧪 실험 결과 (stock 알파랩)</h2>"
-                "<div class='empty'>읽기 실패 (로그 확인)</div></section>")
+        return _fold("🧪 언급 신호 실험", "⚠️ 읽기 실패 (로그 확인)", "")
 
 
 def _lab_html_body() -> str:
-    """🧪 실험 결과 — the ~/stock AlphaLab campaign on our signals."""
+    """🧪 언급 신호 실험 — the ~/stock AlphaLab campaign on our signals."""
     from ..analysis import lab as L
     try:
         d = L.summary()
     except Exception:
         log.exception("alpha lab summary failed")
         d = {"connected": False, "reason": "읽기 실패 (로그 확인)"}
-    head = ("<section><h2>🧪 실험 결과 (stock 알파랩)</h2>"
-            "<p class='help'>stock 쪽 알파랩이 아래 언급 신호로 돌린 실험. "
+    title = "🧪 언급 신호 실험"
+    head = ("<p class='help'>stock 쪽 알파랩이 아래 언급 신호로 돌린 실험. "
             "이 캠페인 결과는 여기에만 보여. 진짜 결과표는 📝 마일스톤 리포트 — "
             "데이터가 28일 늘 때 번호가 오르고, 그 전엔 같은 번호를 매일 덮어써. "
             f"{_STRAT_NOTE}</p>")
     if not d.get("connected"):
-        return (head + f"<div class='empty'>{_esc(d.get('reason', ''))} — stock 쪽 "
+        return _fold(title, _esc(d.get("reason", "")), head
+                + f"<div class='empty'>{_esc(d.get('reason', ''))} — stock 쪽 "
                 "알파랩을 <code>--workspace ~/alpha_mentions</code> 로 돌리면 "
-                "여기에 실험 현황·순위·플레이북이 나타나.</div>"
-                + _campaigns_html() + "</section>")
+                "여기에 실험 현황·순위·플레이북이 나타나.</div>")
     m = d["metric"]
     cnt = d["counts"]
     order = ["running", "queued", "checked", "implemented", "to_implement",
@@ -265,8 +289,10 @@ def _lab_html_body() -> str:
         extra += (f"<details><summary>📝 최신 마일스톤 리포트 "
                   f"({_esc(d['milestone_name'])})</summary>"
                   f"<pre class='doc'>{_esc(d['milestone'])}</pre></details>")
-    return (head + cards + "<h3>🏆 순위 Top 10</h3>" + board + att_html
-            + extra + _campaigns_html() + "</section>")
+    peek = (f"{d['total']}개 · 최고 {_esc(m['name'])} {_esc(best)}"
+            + (f" · ⚠️ 판정 불가·실패 {len(d['attention'])}" if att else ""))
+    return _fold(title, peek, cards + "<h3>🏆 순위 Top 10</h3>" + board + att_html
+                 + extra + head)
 
 
 def _cell(v, fmt: str = "{:,.0f}") -> str:
@@ -438,12 +464,9 @@ def _hypo_html(c: dict, tag: str) -> str:
             f"{verdict}</li>")
 
 
-def _camp_plain_html(c: dict) -> str:
-    """💬 쉬운 해석 — what the card compares and what it says so far."""
+def _glossary_html() -> str:
+    """How to read the columns — once for all campaigns, not on every card."""
     li = []
-    intro = _CAMP_PLAIN.get(c["name"])
-    if intro:
-        li.append(f"<li>무엇을 보나: {intro}</li>")
     li.append("<li>'전체 대비 %' = 같은 캠페인에서 <b>같은 날 다른 사건으로 산 종목 평균</b>(그 묶음 "
               "종목은 뺌)보다 몇 % 더(+)·덜(−) 올랐나. 시장 전체가 아니라 같은 캠페인 안의 비교다. "
               "같은 날 다른 사건이 없으면 그날은 판정에서 빠진다.</li>")
@@ -459,13 +482,26 @@ def _camp_plain_html(c: dict) -> str:
     li.append("<li>'기간' = <b>산 날</b>(사건 다음 거래일)의 처음 ~ 마지막. h거래일 뒤 시세가 이미 나온 "
               "사건만 넣으므로 h 가 길수록 끝 날짜가 이르다(h20 은 약 한 달 전까지). 최근 사건은 "
               "h거래일이 지나면 자동으로 들어간다.</li>")
+    return ("<details><summary>📖 용어·판정 기준</summary>"
+            "<p class='help'>판정 기준 = 전체 대비 % (100bp = 1%) · "
+            "유의 = |t(겹침 보정)|≥3 · 판정 날짜≥30 · 서로 겹치지 않는 h일 구간≥30 · "
+            "전반/후반 같은 부호 (러너 판정). " + _STRAT_NOTE + "</p>"
+            "<ul class='chk plain'>" + "".join(li) + "</ul></details>")
+
+
+def _camp_plain_html(c: dict) -> str:
+    """💬 쉬운 해석 — what the card compares and what it says so far."""
+    li = []
+    intro = _CAMP_PLAIN.get(c["name"])
+    if intro:
+        li.append(f"<li>무엇을 보나: {intro}</li>")
     if c["name"] in _HYPO_ROWS:
         li.append(_hypo_html(c, _HYPO_ROWS[c["name"]]))
     ok = [x for x in c["rows"] if _ok(x)]
     if c["sig_rows"]:
         li += [f"<li>⭐ {_esc(_plain(x))}</li>" for x in c["sig_rows"][:5]]
         if len(c["sig_rows"]) > 5:
-            li.append(f"<li>… 유의 묶음 {len(c['sig_rows']) - 5}개 더(위 표)</li>")
+            li.append(f"<li>… 유의 묶음 {len(c['sig_rows']) - 5}개 더(표)</li>")
         # Bundles with no significant horizon are still measured — name them,
         # or a card listing 5 stars reads as "only these exist" (owner
         # 2026-12-18: "계약이나 신규투자 등등 더 있지 않아?").
@@ -484,56 +520,182 @@ def _camp_plain_html(c: dict) -> str:
         else:
             li.append("<li>지금까지 결론: 모든 줄이 판정 날짜나 독립 구간 30 미만이라 <b>판단 보류</b>"
                       " — 숫자가 커 보여도 며칠치라 믿을 수 없다.</li>")
-    return ("<details open><summary>💬 쉬운 해석</summary><ul class='chk plain'>"
+    return ("<details><summary>💬 쉬운 해석</summary><ul class='chk plain'>"
             + "".join(li) + "</ul></details>")
 
 
-def _campaigns_html() -> str:
-    """①~⑨ event campaigns (~/alpha_campaigns/<name>)."""
-    from ..analysis import lab as L
-    try:
-        camps = L.campaigns()
-    except Exception:
-        log.exception("alpha campaigns failed")
-        return ("<h3>🎯 이벤트 캠페인 ①~⑨</h3>"
-                "<div class='empty'>읽기 실패 (로그 확인)</div>")
-    marks = "①②③④⑤⑥⑦⑧⑨"
-    out = ["<h3>🎯 이벤트 캠페인 ①~⑨</h3><p class='help'>판정 기준 = 전체 대비 % (100bp = 1%) · "
-           "유의 = |t(겹침 보정)|≥3 · 판정 날짜≥30 · 서로 겹치지 않는 h일 구간≥30 · "
-           "전반/후반 같은 부호 (러너 판정). 전체 대비 = 같은 날 다른 사건(그 묶음 종목 제외) "
-           "평균 대비. 규모 맞춤 = 같은 날·같은 시총 5분위 다른 사건 대비(국내만, 참고 칸 — 판정 조건 아님). "
-           "기본은 유의 묶음만, 전체 행은 펼쳐 보기. " + _STRAT_NOTE + "</p>"]
+_MARKS = "①②③④⑤⑥⑦⑧⑨"
+_CAMP_SHORT = {
+    "dart_events": "공시 종류별", "research_targets": "증권사 목표가 변경",
+    "kg_propagation": "연결된 회사가 크게 움직인 뒤", "inst_persistence": "기관 순매수",
+    "mention_contrarian": "뉴스 언급 많은·적은 내 종목", "export_yoy": "품목 수출 증가율",
+    "mention_market": "뉴스 언급 많은·적은 다른 종목", "ir_events": "IR(기업설명회) 이후",
+    "foreign_flow": "외국인·기관 순매수 강도"}
+_VALID_MAX = 6  # bundles per campaign on the open table; the rest are in the card
+
+
+def _camp_label(i: int, c: dict) -> str:
+    mk = _MARKS[i] if i < len(_MARKS) else ""
+    return f"{mk} {_esc(_CAMP_SHORT.get(c['name']) or c.get('title') or c['name'])}"
+
+
+def _bundle_ko(camp: str, b: str) -> str:
+    """'톤:호재' → '호재 공시'. Unknown names pass through unchanged."""
+    if camp != "dart_events":
+        return b
+    if b == "톤:없음":
+        return "호재·악재 표시 없는 공시"
+    kind, sep, rest = b.partition(":")
+    if not sep or kind not in ("톤", "분류"):
+        return b
+    return rest if rest.endswith(("공시", "보고서")) else f"{rest} 공시"
+
+
+def _judged(camp: str, x: dict) -> bool:
+    """False for 탐색 rows: the hypothesis was written from that sample (⑤⑦)
+    or the item list was picked with hindsight (⑥), so a ⭐ there proves
+    nothing — it stays in the card but not on the open table."""
+    tag = _HYPO_ROWS.get(camp)
+    return "탐색" not in x["name"] and (not tag or tag in x["name"])
+
+
+def _valid_html(camps: list[dict] | None) -> str:
+    """⭐ 지금 유효한 것 — the only open section: one row per bundle that
+    passed the runner's gates, one column per holding period."""
+    head = "<section><h2>⭐ 지금 유효한 것</h2>"
+    if camps is None:
+        return head + "<div class='empty'>⚠️ 읽기 실패 (로그 확인)</div></section>"
+    groups, none, wait, bad = [], [], [], []
+    explore = 0
     for i, c in enumerate(camps):
-        mk = marks[i] if i < len(marks) else ""
-        out.append(f"<div class='card camp'><div class='label'>{mk} "
-                   f"<b>{_esc(c.get('title') or c['name'])}</b> "
-                   f"<span class='help'>({_esc(c['name'])})</span></div>")
+        mk = _MARKS[i] if i < len(_MARKS) else c["name"]
         if not c.get("ran"):
-            out.append("<div class='help'>아직 실행 전</div></div>")
+            wait.append(mk)
             continue
         if c.get("read_error") and not c.get("rows"):
-            out.append("<div class='help'>⚠️ experiments.db 를 읽지 못함 "
-                       "(로그 확인)</div></div>")
+            bad.append(mk)
             continue
-        out.append(_camp_plain_html(c))
-        if c["sig_rows"]:
-            out.append(_CAMP_HEAD + "".join(_camp_row(x) for x in c["sig_rows"])
-                       + "</tbody></table></div>")
+        good = [x for x in c["sig_rows"] if _ok(x) and _judged(c["name"], x)]
+        explore += sum(1 for x in c["sig_rows"] if not _judged(c["name"], x))
+        if not good:
+            none.append(mk)
+            continue
+        by: dict[str, dict[str, dict]] = {}
+        for x in good:  # sig_rows is |t|-sorted, so bundles keep that order
+            b, h = _bundle(x)
+            by.setdefault(b, {})[h] = x
+        groups.append((i, c, by))
+    foot = []
+    if none:
+        foot.append(f"아직 없음 {''.join(none)}")
+    if wait:
+        foot.append(f"실행 전 {''.join(wait)}")
+    if explore:
+        foot.append(f"탐색용이라 뺀 줄 {explore}개")
+    if bad:
+        foot.append(f"⚠️ 읽기 실패 {''.join(bad)}")
+    foot_html = f"<div class='legend'>{' · '.join(foot)}</div>" if foot else ""
+    if not groups:
+        return (head + "<div class='empty'>우연과 구별되는 결과가 아직 없어.</div>"
+                + foot_html + "</section>")
+    hs = sorted({h for _, _, by in groups for r in by.values() for h in r},
+                key=lambda h: int(h) if h.isdigit() else 999)
+    body, small = [], False
+    for i, c, by in groups:
+        body.append(f"<tr><td class='sum' colspan='{len(hs) + 1}'>"
+                    f"{_camp_label(i, c)}</td></tr>")
+        for b, r in list(by.items())[:_VALID_MAX]:
+            tds = []
+            for h in hs:
+                x = r.get(h)
+                if not x:
+                    tds.append("<td class='off'>·</td>")
+                    continue
+                # size-matched result pointing the other way = maybe just a
+                # small-cap tilt; say so on the number itself.
+                sz = x["res"].get("vs_size_bp")
+                flip = (_cell(sz) != "—"
+                        and float(sz) * float(x["res"]["vs_base_bp"]) < 0)
+                small = small or flip
+                tds.append(f"<td title='{_esc(_plain(x))}'><b>"
+                           f"{_esc(_pct(x['res']['vs_base_bp']))}</b>"
+                           f"{' △' if flip else ''}</td>")
+            body.append(f"<tr><td class='name'>{_esc(_bundle_ko(c['name'], b))}</td>"
+                        + "".join(tds) + "</tr>")
+        if len(by) > _VALID_MAX:
+            body.append(f"<tr><td class='name off' colspan='{len(hs) + 1}'>외 "
+                        f"{len(by) - _VALID_MAX}개 — 아래 캠페인 상세</td></tr>")
+    how = ("<details><summary>읽는 법</summary><ul class='chk plain'>"
+           "<li>숫자 = 다음 거래일 시가에 사서 그 기간 보유했을 때, <b>같은 날 같은 캠페인의 "
+           "다른 종목 평균</b>보다 몇 % 더(+)·덜(−) 올랐나. 시장 지수 대비가 아니다.</li>"
+           "<li>'1일 뒤' = 거래일 기준. '·' = 그 기간은 아직 우연과 구별되지 않거나 표본이 부족함.</li>"
+           "<li>과거 평균이라 다음에도 같다는 보장은 없다. 여러 묶음을 한꺼번에 시험했으므로 "
+           "일부는 우연히 통과했을 수 있다(q 값은 캠페인 상세에).</li>"
+           + ("<li>△ = 시가총액이 비슷한 종목끼리 비교하면 방향이 반대. 소형주 쏠림일 수 "
+              "있다.</li>" if small else "")
+           + ("<li>탐색용 줄 = 가설이나 목록을 만드는 데 쓴 자료(⑤⑥⑦)라 증거로 치지 "
+              "않는다.</li>" if explore else "") + "</ul></details>")
+    return (head + "<div class='tw'><table class='valid'><thead><tr><th class='name'>묶음</th>"
+            + "".join(f"<th>{_esc(h)}일 뒤</th>" for h in hs)
+            + "</tr></thead><tbody>" + "".join(body) + "</tbody></table></div>"
+            + foot_html + how + "</section>")
+
+
+def _load_campaigns() -> list[dict] | None:
+    from ..analysis import lab as L
+    try:
+        return L.campaigns()
+    except Exception:
+        log.exception("alpha campaigns failed")
+        return None
+
+
+def _guard(fn, camps, title: str) -> str:
+    """Odd runner data must not stop the whole page."""
+    try:
+        return fn(camps)
+    except Exception:
+        log.exception("alpha section render failed: %s", title)
+        return f"<section><h2>{title}</h2><div class='empty'>읽기 실패 (로그 확인)</div></section>"
+
+
+def _campaigns_html(camps: list[dict] | None) -> str:
+    """①~⑨ event campaigns (~/alpha_campaigns/<name>), one fold each."""
+    title = "🎯 이벤트 캠페인 ①~⑨ 상세"
+    if camps is None:
+        return _fold(title, "⚠️ 읽기 실패 (로그 확인)", "")
+    out = []
+    for i, c in enumerate(camps):
+        label = _camp_label(i, c)
+        full = f"<p class='help'>{_esc(c.get('title') or c['name'])} ({_esc(c['name'])})</p>"
+        if not c.get("ran"):
+            peek, body = "아직 실행 전", full
+        elif c.get("read_error") and not c.get("rows"):
+            peek, body = "⚠️ 읽기 실패", full + ("<div class='help'>experiments.db 를 "
+                                            "읽지 못함 (로그 확인)</div>")
         else:
-            fn = c['flagged_n']
-            out.append(f"<div class='help'>유의 묶음 없음 (총 {c['total']}행 · "
-                       + (f"<span class='flag'>⚠ FLAGGED {fn}행</span>" if fn else "FLAGGED 0행")
-                       + ")</div>")
-        if c["rows"]:
-            out.append(f"<details><summary>전체 {c['total']}행</summary>"
-                       + _CAMP_HEAD + "".join(_camp_row(x) for x in c["rows"])
-                       + "</tbody></table></div></details>")
-        if c.get("milestone"):
-            out.append(f"<details><summary>📝 최신 마일스톤 "
-                       f"({_esc(c['milestone_name'])})</summary>"
-                       f"<pre class='doc'>{_esc(c['milestone'])}</pre></details>")
-        out.append("</div>")
-    return "".join(out)
+            n, fn = len(c["sig_rows"]), c["flagged_n"]
+            ok = sum(1 for x in c["sig_rows"] if _judged(c["name"], x))
+            peek = ((f"⭐ {ok}" if ok else "유의 없음") + f" / {c['total']}행"
+                    + (f" · 탐색용 유의 {n - ok}" if n > ok else "")
+                    + (f" · 표본 부족 {fn}" if fn else ""))
+            body = full
+            if n:
+                body += (_CAMP_HEAD + "".join(_camp_row(x) for x in c["sig_rows"])
+                         + "</tbody></table></div>")
+            body += _camp_plain_html(c)
+            if c["rows"]:
+                body += (f"<details><summary>전체 {c['total']}행</summary>"
+                         + _CAMP_HEAD + "".join(_camp_row(x) for x in c["rows"])
+                         + "</tbody></table></div></details>")
+            if c.get("milestone"):
+                body += (f"<details><summary>📝 최신 마일스톤 "
+                         f"({_esc(c['milestone_name'])})</summary>"
+                         f"<pre class='doc'>{_esc(c['milestone'])}</pre></details>")
+        out.append(f"<details class='card camp'><summary>{label}"
+                   f"<span class='peek'>{peek}</span></summary>{body}</details>")
+    ran = sum(1 for c in camps if c.get("ran"))
+    return _fold(title, f"{ran}/{len(camps)}개 실행됨", "".join(out) + _glossary_html())
 
 
 def _dropped_html(dropped: list) -> str:
@@ -551,6 +713,14 @@ def _dropped_html(dropped: list) -> str:
     return ("<p class='help'>제외: " + _esc(" · ".join(parts))
             + " — 날짜·금액·보고서·분류명은 종목이 아니라 빼고, 한글·영문으로 "
             "같은 대상은 순위가 높은 쪽만 남김.</p>")
+
+
+def _names(rows: list[dict], n: int = 3) -> str:
+    """Fold peek: the first few names, so the list is worth opening or not."""
+    if not rows:
+        return "없음"
+    return (_esc(" · ".join(r["name"][:20] for r in rows[:n]))
+            + (f" 외 {len(rows) - n}" if len(rows) > n else ""))
 
 
 def _page(token: str) -> str:
@@ -622,6 +792,9 @@ def _page(token: str) -> str:
     chk_html = "<ul class='chk'>" + "".join(
         f"<li><span class='st-{_esc(c['status'])}'>{icon.get(c['status'], '•')}</span> "
         f"<b>{_esc(c['name'])}</b> {_esc(c['detail'])}</li>" for c in chk) + "</ul>"
+    warn = [c["name"] for c in chk if c["status"] == "warn"]
+    chk_peek = f"⚠️ {_esc(' · '.join(warn))}" if warn else "✅ 이상 없음"
+    camps = _load_campaigns()
     exp = f"/{t}/alpha/export"
     return (
         "<!DOCTYPE html><html lang='ko'><head><meta charset='utf-8'>"
@@ -630,49 +803,48 @@ def _page(token: str) -> str:
         f"<script>{_THEME_JS}</script></head><body><div class='layout'>"
         "<header><h1>🧪 Alpha Lab <span class='badge'>분석 전용 · ₩0</span></h1>"
         f"<div class='sub'>{nav}</div></header>"
-        "<div class='stats'>"
-        f"<div class='card'><div class='label'>추적 대상(문서 3건+)</div>"
-        f"<div class='value'>{n_ent:,}</div></div>"
-        f"<div class='card'><div class='label'>데이터 시작일</div>"
-        f"<div class='value'>{_esc(first or '–')}</div></div>"
-        f"<div class='card'><div class='label'>과거 데이터 적재 "
-        "(KG 시작 이전 문서)</div>"
-        f"<div class='value'>{bf_prog}</div></div>"
-        f"<div class='card'><div class='label'>새 문서 집계</div>"
-        f"<div class='value'>{prog}</div></div>"
-        f"<div class='card'><div class='label'>마지막 집계 (KST)</div>"
-        f"<div class='value' style='font-size:15px'>{_esc(upd)}</div></div></div>"
+        f"{_guard(_valid_html, camps, '⭐ 지금 유효한 것')}"
+        f"{_guard(_campaigns_html, camps, '🎯 이벤트 캠페인')}"
         f"{_lab_html()}"
-        "<section><h2>🔥 언급 급증 Top 20</h2>"
-        "<p class='help'>최근 7일 동안 언급한 문서 수를 직전 28일 평소 수준과 비교. "
-        "점수 = 최근 7일 ÷ (평소 7일치 + 1), 1.5 이상만. 늦게 읽은 옛 문서는 빼고 셈. "
-        "새 연결 = 처음 보는 상대와 엮인 횟수.</p>"
-        f"{surge_html}{_dropped_html(drop_sur)}</section>"
-        "<section><h2>🌱 처음 등장 (최근 7일)</h2>"
-        "<p class='help'>KG에 처음 나타난 이름 중 문서 2건 이상.</p>"
-        f"{new_html}{_dropped_html(drop_new)}</section>"
-        "<section><h2>🛡 검증 체크</h2>"
-        "<p class='help'>분석 전에 \"미래를 몰래 보지 않았나, 빠진 날을 0으로 "
-        "착각하지 않았나\"를 데이터로 확인한 결과.</p>"
-        f"{chk_html}</section>"
-        "<section><h2>📅 수집 커버리지 (최근 90일)</h2>"
-        "<p class='help'>그날 들어온 문서와 KG가 실제로 읽은 문서. 빨강·주황인 날의 "
-        "숫자는 '조용한 날'이 아니라 '빠진 날'이야.</p>"
-        f"{_coverage_svg(cov)}</section>"
-        "<section><h2>📤 stock 연결</h2>"
-        "<p class='help'>stock 쪽 알파랩은 아래 CSV를 입력으로 읽어. 매시 갱신(과거 "
-        "적재가 끝난 뒤부터).</p>"
-        f"<p><a href='{exp}/mentions_daily.csv'>mentions_daily.csv</a> · "
-        f"<a href='{exp}/coverage.csv'>coverage.csv</a> · "
-        f"<a href='{exp}/checks.json'>checks.json</a></p>"
-        "<p class='help'>같은 VM이면 파일을 바로 읽으면 돼:</p>"
-        "<pre>~/Thesis/data/alpha/mentions_daily.csv\n"
-        "~/Thesis/data/alpha/coverage.csv\n"
-        "~/Thesis/data/alpha/signals.db   (읽기 전용으로만 열 것)</pre>"
-        "<p class='help'>열: <code>date, entity, docs, late_docs, edges, new_links, "
-        "first_seen</code>. 규칙: <b>t일 숫자는 t+1 거래일 시가부터</b> 사용 · "
-        "coverage의 flag가 gap/low인 날은 결측 처리 · <code>docs - late_docs</code>를 "
-        "신호로.</p></section>"
+        + _fold("🔥 언급 급증 Top 20", _names(sur), f"{surge_html}"
+                "<p class='help'>최근 7일 동안 언급한 문서 수를 직전 28일 평소 수준과 비교. "
+                "점수 = 최근 7일 ÷ (평소 7일치 + 1), 1.5 이상만. 늦게 읽은 옛 문서는 빼고 셈. "
+                f"새 연결 = 처음 보는 상대와 엮인 횟수.</p>{_dropped_html(drop_sur)}")
+        + _fold("🌱 처음 등장 (최근 7일)", _names(new), f"{new_html}"
+                "<p class='help'>KG에 처음 나타난 이름 중 문서 2건 이상.</p>"
+                f"{_dropped_html(drop_new)}")
+        + _fold("🛡 데이터 상태", chk_peek,
+                f"<h3>검증 체크</h3>{chk_html}"
+                "<p class='help'>분석 전에 \"미래를 몰래 보지 않았나, 빠진 날을 0으로 "
+                "착각하지 않았나\"를 데이터로 확인한 결과.</p>"
+                f"<h3>수집 커버리지 (최근 90일)</h3>{_coverage_svg(cov)}"
+                "<p class='help'>그날 들어온 문서와 KG가 실제로 읽은 문서. 빨강·주황인 날의 "
+                "숫자는 '조용한 날'이 아니라 '빠진 날'이야.</p>"
+                "<div class='stats'>"
+                "<div class='card'><div class='label'>추적 대상(문서 3건+)</div>"
+                f"<div class='value'>{n_ent:,}</div></div>"
+                "<div class='card'><div class='label'>데이터 시작일</div>"
+                f"<div class='value'>{_esc(first or '–')}</div></div>"
+                "<div class='card'><div class='label'>과거 데이터 적재 "
+                "(KG 시작 이전 문서)</div>"
+                f"<div class='value'>{bf_prog}</div></div>"
+                "<div class='card'><div class='label'>새 문서 집계</div>"
+                f"<div class='value'>{prog}</div></div>"
+                "<div class='card'><div class='label'>마지막 집계 (KST)</div>"
+                f"<div class='value' style='font-size:15px'>{_esc(upd)}</div></div></div>")
+        + _fold("📤 stock 연결", "CSV 내려받기",
+                f"<p><a href='{exp}/mentions_daily.csv'>mentions_daily.csv</a> · "
+                f"<a href='{exp}/coverage.csv'>coverage.csv</a> · "
+                f"<a href='{exp}/checks.json'>checks.json</a></p>"
+                "<p class='help'>stock 쪽 알파랩은 위 CSV를 입력으로 읽어. 매시 갱신(과거 "
+                "적재가 끝난 뒤부터). 같은 VM이면 파일을 바로 읽으면 돼:</p>"
+                "<pre>~/Thesis/data/alpha/mentions_daily.csv\n"
+                "~/Thesis/data/alpha/coverage.csv\n"
+                "~/Thesis/data/alpha/signals.db   (읽기 전용으로만 열 것)</pre>"
+                "<p class='help'>열: <code>date, entity, docs, late_docs, edges, new_links, "
+                "first_seen</code>. 규칙: <b>t일 숫자는 t+1 거래일 시가부터</b> 사용 · "
+                "coverage의 flag가 gap/low인 날은 결측 처리 · <code>docs - late_docs</code>를 "
+                "신호로.</p>") +
         f"<div class='legend'>생성 {datetime.now(S.KST).strftime('%Y-%m-%d %H:%M')} "
         f"KST</div></div><script src='/{t}/console.js' defer></script>"
         "</body></html>")

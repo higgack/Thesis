@@ -1016,6 +1016,13 @@ AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
   `coverage.csv` gains `basis=arrival` on those days (stock reads `flag`
   only — empty flag still = normal day). Entity spelling there follows the
   canon at extraction time — said in 검증 체크 「과거 문서 백필」.
+- **Only ⭐ 지금 유효한 것 is open** (owner 2026-12-24: "유효한 것만 …
+  설명등등은 모두 접는 방식"): the ①~⑨ rows the runner marked
+  `significant`, one line per bundle, one column per holding period.
+  Everything else is a closed `<details>` whose summary carries the state
+  (⭐ count, ⚠️). 탐색 rows (⑤⑥, and ⑦'s 내 유니버스) stay out of that table —
+  they are the sample the hypothesis or item list came from. New prose goes
+  inside a fold.
 - Telegram parity: `/alpha` (owner only) = the same surge list + warnings.
 - Nav: `🧪 Alpha` sits right before `🌌 Universe` on every page (owner
   2026-12-15). Wiki pages bake the topbar in, so old pages get the link
@@ -1033,9 +1040,8 @@ AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
 - **Event campaigns ①~⑦** (owner 2026-12-17): `~/alpha_campaigns/<name>/`
   (same layout) mounted `:ro` at `/app/alpha_campaigns`
   (`ALPHA_CAMPAIGNS_DIR`), one snapshot dir each under
-  `data/alpha/campaign_snapshots/`. Rows `<bundle>__h<1|5|20>`; the
-  default table shows only rows the runner marked `significant`, all rows
-  in `<details>`. Missing folder = "아직 실행 전".
+  `data/alpha/campaign_snapshots/`. Rows `<bundle>__h<1|5|20>`; all
+  rows sit in each campaign's fold. Missing folder = "아직 실행 전".
 - Reading rules on that section (don't undo): no best-so-far sparkline
   (the runner re-runs everything daily in one order, so it isn't an
   improvement curve) · `flagged` rows are never "best" · `analyzed` =
