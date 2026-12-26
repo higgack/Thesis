@@ -42,6 +42,14 @@ def _is_hangul(s: str) -> bool:
     return any("가" <= ch <= "힣" for ch in s)
 
 
+def _has_items(resp: str) -> bool:
+    m = _re.search(r"\{.*\}", resp, _re.DOTALL)
+    try:
+        return bool(_json.loads(m.group(0))["items"])
+    except Exception:
+        return False
+
+
 def _cache_key(r: dict) -> str:
     """Same text that _translate_one_batch sends (abstract cut at 800).
     '' for rows it would skip anyway (already Korean / empty)."""
@@ -103,14 +111,17 @@ async def _translate_one_batch(batch: list[dict],
         return {}
     user_text = "\n".join(lines)
     try:
-        from ..llm.gemini import complete
-        resp = await complete(
+        # Claude subscription first (owner 2026-12-26). Someone is waiting,
+        # so little effort and short limits; Flash-Lite takes the rest.
+        from ..llm.claude_sub import complete_ex
+        resp, _capped = await complete_ex(
             model=config.SUMMARY_MODEL,
             system=_SYSTEM,
             user=user_text,
             max_tokens=16384,
             temperature=0.1,
             purpose="translate",
+            ok=_has_items, live=True, effort="low", wait=60, limit=120,
         )
     except Exception:
         log.exception("translate_to_korean: LLM call failed (batch offset=%d)",

@@ -942,11 +942,11 @@ def compute_paper_coauthors(papers: list[dict]) -> list[dict]:
 
 async def extract_paper_keywords(papers: list[dict],
                                  max_phrases: int = 30) -> list[str]:
-    """Gemini Flash-Lite call to mine technical noun phrases from
+    """LLM call (Claude subscription, else Flash-Lite) to mine technical noun phrases from
     paper abstracts. Mirrors the patent version — same prompt shape
     so the agent learns one pattern."""
     from .. import config
-    from ..llm.gemini import complete
+    from ..llm.claude_sub import complete_ex
     import json as _json
     import re as _re
     if not papers:
@@ -970,13 +970,15 @@ async def extract_paper_keywords(papers: list[dict],
         f"\nReturn at most {max_phrases} phrases."
     )
     try:
-        resp = await complete(
+        resp, _capped = await complete_ex(
             model=config.SUMMARY_MODEL,
             system=system,
             user=user,
             max_tokens=2048,
             temperature=0.2,
             purpose="paper_keywords",
+            ok=lambda t: '"keywords"' in t and "}" in t,
+            live=True, effort="low", wait=30, limit=90,
         )
         m = _re.search(r"\{.*\}", resp, _re.DOTALL)
         if not m:

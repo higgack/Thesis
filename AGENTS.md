@@ -1120,14 +1120,14 @@ Separate subsystem from the main RAG archive/wiki — own vault
 ## Knowledge graph (`src/store/kg.py`)
 
 SQLite-only trial store (`data/kg.db`), no graph DB — (src, relation,
-dst, confidence, doc_id, ts) triples extracted per-document via Gemini
-Flash-Lite. Self-contained/trivially-removable by design; don't import
+dst, confidence, doc_id, ts) triples extracted from summaries by Claude in
+bundles of 10 docs, Gemini Flash-Lite as fallback (`agent/kg_batch.py`). Self-contained/trivially-removable by design; don't import
 other project modules into it beyond `config` and lazy `kg_ignore`.
 
 - **Daily budget** ₩2,000 (`config.KG_DAILY_BUDGET_KRW`, raised from
   ₩300 2026-08-09 per user request — same change, same day, as the wiki
-  budget raise). Past the cap the auto-extract hook skips silently until
-  KST midnight; manual `/kg_extract` is unaffected.
+  budget raise). Counts Gemini calls only; past the cap docs wait in the
+  queue for Claude or KST midnight; manual `/kg_extract` is unaffected.
 - **Entity/relation canonicalization is FORMAT-only** (`_canon_key()`,
   `_resolve_entity` / `_resolve_relation` at insert time, plus the
   boot-time `merge_duplicate_entities()` / `merge_duplicate_relations()`
@@ -1483,7 +1483,7 @@ OCR'd pages per file). This line said `AUTO_CAP=7` until 2026-12-24: the 7
 was the notes cap, reached through a `getattr` fallback on a name loaders
 never had, and the RAG knob was 0 all along.
 
-**Notes, wiki rewrites and Q&A answers run on the owner's Claude subscription**
+**Notes, wiki rewrites, translations, KG and Q&A answers run on the owner's Claude subscription**
 (2026-12-24, owner: "난 지금 옮기고 싶어", Pro plan with unused quota;
 separately billed API keys were refused). `src/llm/claude_sub.py` runs
 `claude -p` once and falls back to Gemini on any failure, so
@@ -1502,12 +1502,25 @@ separately billed API keys were refused). `src/llm/claude_sub.py` runs
   the final text from the tool results. Gemini's own text is kept as the
   fallback, so don't remove that step to save time. Model = **Opus 5.6**
   (`CLAUDE_SUB_ANSWER_MODEL`, owner same day; notes/wiki stay on Sonnet), then
-  Sonnet when Opus is refused; quota pauses are per model. /deep and an approved
-  Pro run stay on Gemini Pro. Own slot (`_ANSWER_SLOT`), ≤240s, inside the
+  Sonnet when Opus is refused; quota pauses are per model. Own slot (`_ANSWER_SLOT`), ≤240s, inside the
   bot's 600s guard.
-- Embeddings, ingest summaries and KG stay on Gemini (Claude has no
-  embedding model; summaries/KG are far too many calls for a plan: KG was
-  24,150 calls in 30 days vs ~900 for notes+wiki).
+- **/deep and an approved Pro run too** (owner 2026-12-26): tools are
+  picked on Flash, Opus writes at effort `high` (≤330s), Gemini Pro only
+  when Claude gives nothing. The「Pro ~₩150?」question is asked only while
+  Claude is unavailable, since otherwise there is nothing to pay.
+- **Translations and paper/patent keywords** (same day): Sonnet, effort
+  `low`, own slots (`_LIVE_SLOTS`), short limits because someone waits.
+- **KG extraction in bundles** (same day, `agent/kg_batch.py`): ingest only
+  queues the doc id (`data/kg_queue.db`); job `kg_batch` (3 min) sends 10
+  docs per Sonnet call, a part-full bundle after 15 min, and skips a turn
+  when notes/wiki hold both slots. Docs Claude did not deliver go to the
+  one-doc Flash-Lite call under `KG_DAILY_BUDGET_KRW`. Off switch:
+  `KG_CLAUDE_BATCH=0`. One call per doc would be ~800 calls a day, so
+  don't unbundle it. The Alpha page's「추출 모델」check compares edges per
+  doc before/after, because a model change moves mention counts by itself.
+  `kg_backfill` stays on Gemini.
+- Embeddings and ingest summaries stay on Gemini (no Claude embedding
+  model; summaries are far too much text for a plan).
 
 **Reviewed 2026-11-08, owner kept everything as is.** 7-day `/cost` (first
 run listing every purpose): ₩16,604 = ingest ₩7,001 (₩1/doc) · wiki

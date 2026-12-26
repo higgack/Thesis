@@ -52,6 +52,8 @@ _MIN_OUTPUT_TOKENS = 32768  # thinking counts against the output cap too
 _SLOTS = asyncio.Semaphore(2)  # ~125MB and little CPU per process
 # A person is waiting on an answer: don't queue it behind a note or wiki page.
 _ANSWER_SLOT = asyncio.Semaphore(1)
+# Translations also have a person waiting, but come several at a time.
+_LIVE_SLOTS = asyncio.Semaphore(2)
 # Per model: Opus can run out while Sonnet still has quota.
 _paused_until: dict[str, float] = {}
 _login_failed_for = ""   # fingerprint of a refused token, for the alert
@@ -94,6 +96,22 @@ def login_problem() -> str:
     return _login_failed_for
 
 
+def available(answer: bool = False) -> bool:
+    """Would a call be tried now (configured, not paused)? No promise that
+    it succeeds."""
+    return bool(_token() and os.getenv("CLAUDE_SUB_ENABLED", "1") != "0"
+                and any(map(_ready, _models(answer))) and _binary())
+
+
+def busy() -> bool:
+    """Both background slots taken (a note or wiki page is being written)."""
+    return _SLOTS.locked()
+
+
+def _models(answer: bool) -> list[str]:
+    return list(dict.fromkeys([ANSWER_MODEL, MODEL] if answer else [MODEL]))
+
+
 def _pause(model: str, sec: float) -> None:
     _paused_until[model] = time.monotonic() + sec
 
@@ -103,7 +121,8 @@ def _ready(model: str) -> bool:
 
 
 async def _run(system: str, user: str, max_tokens: int, purpose: str,
-               limit: float | None = None, model: str = MODEL) -> str:
+               limit: float | None = None, model: str = MODEL,
+               effort: str = EFFORT) -> str:
     global _login_failed_for
     limit = TIMEOUT_SEC if limit is None else limit
     exe, token = _binary(), _token()
@@ -125,7 +144,7 @@ async def _run(system: str, user: str, max_tokens: int, purpose: str,
             env["ANTHROPIC_BASE_URL"] = os.environ["CLAUDE_SUB_TEST_BASE_URL"]
         proc = await asyncio.create_subprocess_exec(
             exe, "-p", "--output-format", "json", "--model", model,
-            "--effort", EFFORT, "--system-prompt-file", str(sysfile),
+            "--effort", effort, "--system-prompt-file", str(sysfile),
             "--tools", "", "--strict-mcp-config", "--setting-sources", "",
             "--disable-slash-commands", "--no-session-persistence",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -181,17 +200,19 @@ async def _run(system: str, user: str, max_tokens: int, purpose: str,
 async def try_claude(
     system: str, user: str, max_tokens: int = 1024, purpose: str = "unknown",
     ok: Callable[[str], bool] | None = None, *, answer: bool = False,
-    wait: float = _WAIT_SEC, limit: float | None = None,
+    live: bool = False, wait: float = _WAIT_SEC, limit: float | None = None,
+    effort: str = EFFORT,
 ) -> tuple[str, str] | None:
     """(text, model that wrote it), or None when Claude gave nothing usable
     (logged). `answer` = a live question: its own slot, and ANSWER_MODEL
-    first, then MODEL when that one is refused (quota, unavailable). `wait`
-    and `limit` cap the seconds spent queueing and writing."""
-    models = list(dict.fromkeys([ANSWER_MODEL, MODEL] if answer else [MODEL]))
+    first, then MODEL when that one is refused (quota, unavailable). `live` =
+    a translation someone waits for: its own slots, MODEL. `wait` and
+    `limit` cap the seconds spent queueing and writing."""
+    models = _models(answer)
     if (not _token() or os.getenv("CLAUDE_SUB_ENABLED", "1") == "0"
             or not any(map(_ready, models))):
         return None
-    slots = _ANSWER_SLOT if answer else _SLOTS
+    slots = _ANSWER_SLOT if answer else _LIVE_SLOTS if live else _SLOTS
     limit = TIMEOUT_SEC if limit is None else limit
     try:
         try:
@@ -206,7 +227,8 @@ async def try_claude(
                     continue
                 try:
                     text = await _run(system, user, max_tokens, purpose,
-                                      limit - (time.monotonic() - t0), model)
+                                      limit - (time.monotonic() - t0), model,
+                                      effort)
                     break
                 except _Unusable as e:
                     last = _Unusable(f"{model}: {e}")
@@ -232,12 +254,12 @@ async def try_claude(
 async def complete_ex(
     model: str, system: str, user: str, max_tokens: int = 1024,
     temperature: float = 0.2, purpose: str = "unknown", timeout: float = 60,
-    ok: Callable[[str], bool] | None = None,
+    ok: Callable[[str], bool] | None = None, **claude,
 ) -> tuple[str, bool]:
     """Same contract as gemini.complete_ex. `model`, `temperature` and
     `timeout` describe the Gemini fallback; `ok` rejects a Claude reply
-    that lacks the format the caller needs."""
-    got = await try_claude(system, user, max_tokens, purpose, ok)
+    that lacks the format the caller needs; `claude` goes to try_claude."""
+    got = await try_claude(system, user, max_tokens, purpose, ok, **claude)
     if got:
         return got[0], False
     return await gemini.complete_ex(

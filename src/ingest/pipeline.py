@@ -776,7 +776,12 @@ async def _ingest(doc_type: str, source: str, title: str, body: str,
             async def _kg_hook(did=doc_id, t=title, s=summary):
                 try:
                     from ..store import cost as _cost, kg as _kg
-                    from ..agent import kg_extract as _kgx
+                    from ..agent import kg_batch as _kgb, kg_extract as _kgx
+                    if _kgb.BATCH:
+                        # Bundled onto the Claude subscription by the
+                        # kg_batch job; Gemini is its fallback.
+                        await asyncio.to_thread(_kgb.enqueue, did)
+                        return
                     spent = (await asyncio.to_thread(
                         _cost.purpose_today_month, "kg_extract"
                     )).get("today_krw", 0.0)

@@ -412,6 +412,26 @@ def rebuild() -> dict:
     return {"rebuilt": True, "prelive_edges": n_pre, "live_edges": n_live}
 
 
+def extractor_status() -> tuple[str, str] | None:
+    """The KG moved from Gemini to Claude (2026-12-26, agent/kg_batch):
+    edges per doc before vs after. A model that lists more or fewer facts
+    moves every mention count without any news behind it."""
+    from ..agent import kg_batch
+    st = kg_batch.engine_stats()
+    new, old = st.get("claude"), st.get("before")
+    if not new or not old or not old["docs"]:
+        return None
+    a = old["edges"] / old["docs"]
+    head = f"{new['since']}부터 Claude가 추출 · 문서당 관계 수 이전 {a:.1f}개"
+    if new["docs"] < 200:
+        return "info", head + f" (Claude 표본 {new['docs']}건, 200건부터 비교)"
+    b = new["edges"] / new["docs"]
+    pct = (b / a - 1) * 100 if a else 0
+    return ("warn" if abs(pct) > 25 else "info",
+            head + f" → 이후 {b:.1f}개({pct:+.0f}%). 차이가 크면 전환일 "
+            "전후의 급증·급감은 뉴스가 아니라 모델 차이일 수 있음")
+
+
 def backfill_status() -> tuple[str, str]:
     """(status, detail) for the checks list — the dashboard and /alpha
     show where the past-doc backfill stands without anyone asking."""
@@ -799,6 +819,8 @@ def checks(today: str | None = None, cov: list[dict] | None = None) -> list[dict
     add("날짜 없는 엣지", "ok" if und == 0 else "info",
         "없음" if und == 0 else f"{und:,}건 — 집계에서 제외")
     add("과거 문서 백필", *backfill_status())
+    if eng := extractor_status():
+        add("추출 모델", *eng)
     add("이름 정리 소급", "info",
         "형식·별칭 정리는 KG 병합과 같은 키로 집계(과거까지 일관) · "
         "불용어는 읽을 때 걸러서 새 불용어가 전 기간에 바로 적용")

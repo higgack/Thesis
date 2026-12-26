@@ -1285,11 +1285,11 @@ def compute_patent_coapplicants(patents: list[dict]) -> list[dict]:
 
 async def extract_patent_keywords(patents: list[dict],
                                   max_phrases: int = 30) -> list[str]:
-    """Use Gemini Flash-Lite to mine technical noun phrases from the
+    """Use Claude (subscription, else Flash-Lite) to mine technical noun phrases from the
     abstracts of the supplied patents. Single batched call (~₩3-5),
     returns deduplicated phrase list sorted by frequency-like signal."""
     from .. import config
-    from ..llm.gemini import complete
+    from ..llm.claude_sub import complete_ex
     import json as _json
     import re as _re
     if not patents:
@@ -1312,13 +1312,15 @@ async def extract_patent_keywords(patents: list[dict],
         f"\nReturn at most {max_phrases} phrases."
     )
     try:
-        resp = await complete(
+        resp, _capped = await complete_ex(
             model=config.SUMMARY_MODEL,
             system=system,
             user=user,
             max_tokens=2048,
             temperature=0.2,
             purpose="patent_keywords",
+            ok=lambda t: '"keywords"' in t and "}" in t,
+            live=True, effort="low", wait=30, limit=90,
         )
         m = _re.search(r"\{.*\}", resp, _re.DOTALL)
         if not m:

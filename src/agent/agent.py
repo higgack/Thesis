@@ -759,6 +759,8 @@ _ANSWER_CACHE_MAX = 200
 _RUN_BUDGET_SEC = 600
 _RESERVE_SEC = 90        # _verify + sending
 _CLAUDE_MAX_SEC = 240
+_CLAUDE_DEEP_SEC = 330   # /deep, approved Pro: leaves Pro ~2 min
+_PRO_RESERVE_SEC = 50
 _CLAUDE_MIN_SEC = 45     # less than this is not worth starting
 _CLAUDE_WAIT_SEC = 30
 # These only report an action; Gemini's line is enough.
@@ -799,13 +801,69 @@ def _claude_prompt(state: dict) -> str:
     return "\n\n".join(out)
 
 
-async def _claude_answer(state: dict, model: str) -> tuple[str, str] | None:
-    """(final answer, model) from the Claude subscription, or None → keep
-    Gemini's. Not for /deep or an approved Pro run: the owner picked (and
-    pays for) that model there."""
-    tools = set(state["tool_calls"])
-    if not tools - _NO_REWRITE_TOOLS or model == config.DEEP_MODEL:
+async def _final_answer(state: dict) -> tuple[str, str] | None:
+    """(final answer, model), or None → keep the text the tool loop left.
+    Claude subscription first. /deep and an approved Pro run get more
+    effort and time there, and Gemini Pro when Claude gives nothing
+    (owner 2026-12-26: Opus instead of paying for Pro)."""
+    if not set(state["tool_calls"]) - _NO_REWRITE_TOOLS:
         return None
+    pro = state["deep"] or state["pro_decision"] == "pro"
+    if got := await _ask_claude(state, pro):
+        return got
+    return await _pro_answer(state) if pro else None
+
+
+async def _pro_answer(state: dict) -> tuple[str, str] | None:
+    left = _RUN_BUDGET_SEC - _PRO_RESERVE_SEC - (
+        time.monotonic() - state.get("t0", time.monotonic()))
+    if left < _CLAUDE_MIN_SEC:
+        log.warning("pro answer skipped — %.0fs left", left)
+        return None
+    try:
+        text = await _gemini_final(
+            _tool_turns(state["contents"]), config.DEEP_MODEL, min(300, left))
+    except Exception:
+        log.exception("pro answer failed")
+        return None
+    return (text, config.DEEP_MODEL) if text else None
+
+
+def _tool_turns(contents: list) -> list:
+    """`contents` without the loop model's own closing answer, so Pro
+    writes from the tool results instead of polishing Flash's text."""
+    if (contents and contents[-1].role == "model"
+            and not _extract_calls(contents[-1])):
+        return contents[:-1]
+    return contents
+
+
+async def _gemini_final(contents: list, model: str, timeout: float) -> str:
+    """One tool-less call that writes the answer from the tool results."""
+    final = await asyncio.wait_for(
+        _client.aio.models.generate_content(
+            model=model,
+            contents=contents + [types.Content(
+                role="user",
+                parts=[types.Part.from_text(
+                    text="위 도구 결과를 바탕으로 최종 답변을 작성하세요."
+                )],
+            )],
+            config=types.GenerateContentConfig(
+                system_instruction=_system_for_today(),
+                temperature=0.2,
+                max_output_tokens=8192,
+            ),
+        ),
+        timeout=timeout,
+    )
+    cost.record_resp(model, final, purpose="query")
+    if final.candidates and final.candidates[0].content:
+        return _extract_text(final.candidates[0].content).strip()
+    return ""
+
+
+async def _ask_claude(state: dict, deep: bool) -> tuple[str, str] | None:
     left = _RUN_BUDGET_SEC - _RESERVE_SEC - (
         time.monotonic() - state.get("t0", time.monotonic()))
     wait = min(_CLAUDE_WAIT_SEC, left - _CLAUDE_MIN_SEC)
@@ -820,7 +878,8 @@ async def _claude_answer(state: dict, model: str) -> tuple[str, str] | None:
     return await claude_sub.try_claude(
         _system_for_today() + _CLAUDE_ANSWER_RULES, user, max_tokens=8192,
         purpose="query", answer=True, wait=wait,
-        limit=min(_CLAUDE_MAX_SEC, left - wait),
+        limit=min(_CLAUDE_DEEP_SEC if deep else _CLAUDE_MAX_SEC, left - wait),
+        effort="high" if deep else claude_sub.EFFORT,
         # A tool call typed out as text is not an answer.
         ok=lambda t: len(t) >= 20 and "<function_calls>" not in t
         and "<invoke" not in t)
@@ -911,7 +970,8 @@ async def run(message: str, deep: bool = False,
         "source_urls": {},
         "tool_calls": [],
         "compare_papers_count": 0,
-        "model": config.DEEP_MODEL if deep else config.ANSWER_MODEL,
+        # Tools are picked on Flash for /deep too; only the text is Opus/Pro.
+        "model": config.ANSWER_MODEL,
         "step": 0,
         "pro_decision": None,
     }
@@ -1028,8 +1088,6 @@ async def resume(state_id: str, decision: str) -> dict:
         }
     state["pro_decision"] = decision
     state["t0"] = time.monotonic()  # resume has its own 600s guard
-    if decision == "pro":
-        state["model"] = config.DEEP_MODEL
     with cost.track_run(start=state.get("cost_krw") or 0.0) as _acc:
         result = await _loop(state)
     result["query"] = state["message"]
@@ -1086,10 +1144,10 @@ async def _loop(state: dict) -> dict:
             if not tool_calls:
                 answer = _strip_fake_citations(answer)
             empty_reason = ""
-            # Gemini's text stays as the fallback, so a Claude failure costs
-            # time but never the answer.
-            if claude := await _claude_answer(state, model):
-                answer, model = claude
+            # The loop's text stays as the fallback, so a Claude failure
+            # costs time but never the answer.
+            if final := await _final_answer(state):
+                answer, model = final
             if not answer:
                 # No tool calls AND no text — the model handed back a
                 # candidate with nothing in it. Most likely MAX_TOKENS
@@ -1153,7 +1211,9 @@ async def _loop(state: dict) -> dict:
         # back, suspend and ask the user instead of silently switching
         # to Pro (~₩150). /deep skips this; once the user has decided
         # this turn the decision sticks and we don't ask again.
-        if (not deep and model != config.DEEP_MODEL
+        # Claude writes it on the subscription → nothing to pay, nothing
+        # to ask (2026-12-26). The question stays for when it can't.
+        if (not deep and not claude_sub.available(answer=True)
                 and compare_papers_count >= PRO_THRESHOLD
                 and state["pro_decision"] is None):
             _gc_pending()
@@ -1200,12 +1260,7 @@ async def _loop(state: dict) -> dict:
                 "query": message,
             }
 
-        # User approved Pro earlier this turn — apply once.
-        if state["pro_decision"] == "pro" and model != config.DEEP_MODEL:
-            log.info("user-approved Pro upgrade (%d docs)", compare_papers_count)
-            model = config.DEEP_MODEL
-
-    if claude := await _claude_answer(state, model):
+    if claude := await _final_answer(state):
         return {
             "text": claude[0],
             "sources": sources,
@@ -1216,27 +1271,7 @@ async def _loop(state: dict) -> dict:
             "warning": await _verify(message, claude[0], sources),
         }
 
-    final = await asyncio.wait_for(
-        _client.aio.models.generate_content(
-            model=model,
-            contents=contents + [types.Content(
-                role="user",
-                parts=[types.Part.from_text(
-                    text="위 도구 결과를 바탕으로 최종 답변을 작성하세요."
-                )],
-            )],
-            config=types.GenerateContentConfig(
-                system_instruction=_system_for_today(),
-                temperature=0.2,
-                max_output_tokens=8192,
-            ),
-        ),
-        timeout=300,
-    )
-    cost.record_resp(model, final, purpose="query")
-    text = ""
-    if final.candidates and final.candidates[0].content:
-        text = _extract_text(final.candidates[0].content).strip()
+    text = await _gemini_final(contents, model, 300)
     text = text or "도구 호출 한도에 도달했지만 답변을 만들 수 없었습니다."
     if not tool_calls:
         text = _strip_fake_citations(text)

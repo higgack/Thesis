@@ -30,7 +30,7 @@
 
 [User DM "질문"] → Hybrid retrieve (Chroma + BM25) → Gemini Flash 답변
 [/find <q>]      → Semantic Scholar 검색 → 후보 5개 표시
-[/deep <q>]      → 같은 RAG에 Gemini Pro 호출
+[/deep <q>]      → 같은 RAG, Claude Opus가 오래 생각해 답변 (안 되면 Gemini Pro)
 ```
 
 ## 비용 절감 (Gemini + 무료 요약 + 라우터 제거)
@@ -133,7 +133,7 @@ fly deploy
 | (DM 텍스트) | 자연어 질문 → Gemini Flash로 RAG 답변 |
 | (DM URL/PDF) | 즉시 ingest |
 | `/find <검색어>` | Semantic Scholar로 논문 5개 검색 |
-| `/deep <질문>` | Gemini Pro로 깊게 답변 |
+| `/deep <질문>` | Claude Opus로 깊게 답변 (안 되면 Gemini Pro) |
 | `/recent` | 최근 수집 10개 |
 | `/stats` | 문서·청크 수 |
 | `/forget <id>` | 특정 문서 삭제 (vault 파일은 수동 정리) |
