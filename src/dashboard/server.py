@@ -238,7 +238,7 @@ class Handler(SimpleHTTPRequestHandler):
         return False
 
     def end_headers(self):
-        # Static dashboard pages are regenerated in place every ~15s, so the
+        # Static dashboard pages are regenerated in place every ~30s, so the
         # browser must never show a stale copy: a just-deleted note or a
         # just-changed 종류 badge looked like it "came back" on refresh.
         #
@@ -968,10 +968,15 @@ class Handler(SimpleHTTPRequestHandler):
             out["wiki"] = int(wi.stat().st_mtime) if wi.exists() else 0
         except Exception:
             out["wiki"] = 0
-        # Universe view = wiki topics + KG links + notes panels → composite
-        # signature (client compares with !==, so a string works like a
-        # count: any component change flips it).
-        out["universe"] = f"{out['wiki']}-{out['kg']}-{out['notes']}"
+        # Universe = the page file's own mtime. It is rebuilt at most hourly,
+        # so a wiki/KG/notes composite announced 새 내용 every minute for a
+        # page that had not changed yet. The file is rewritten only when its
+        # content moved.
+        try:
+            out["universe"] = (_DOC_ROOT / token / "universe"
+                               / "index.html").stat().st_mtime_ns // 1_000_000
+        except OSError:
+            out["universe"] = 0
         self._send_json(out)
 
     def _delete_kg_edge(self, token: str, edge_id: int):

@@ -859,9 +859,10 @@ def _pre_signature() -> str | None:
 # _build_payload (9–13s of CPU, in the bot process) ran back to back —
 # even when the final sha came out the same. A map of ~3,400 topics
 # doesn't need to be fresher than this; the first tick after the gap
-# picks the change up (_LAST_PRE is left stale until then).
-_MIN_GAP_SEC = int(os.getenv("UNIVERSE_MIN_GAP_SEC", "600"))
-_LAST_BUILD = 0.0
+# picks the change up (_LAST_PRE is left stale until then). 600 → 3600 on
+# 2026-12-26 (owner, load).
+_MIN_GAP_SEC = int(os.getenv("UNIVERSE_MIN_GAP_SEC", "3600"))
+_LAST_BUILD = float("-inf")   # monotonic() can be < the gap after a VM boot
 
 
 def render_universe(token: str) -> int:

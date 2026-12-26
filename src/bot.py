@@ -350,9 +350,9 @@ _RETRY_INGEST_BATCH = 8
 # that the user's in-flight command barely notices the API contention.
 _RETRY_BUSY_SKIP_GRACE = 6
 _RETRY_BUSY_SKIP_COUNT = 0
-# Dashboard rebuild ticks skipped while ingest holds a slot. 16 x 15s
+# Dashboard rebuild ticks skipped while ingest holds a slot. 8 x 30s
 # = the view is at most ~4 min stale during a long backlog drain.
-_DASH_BUSY_SKIP_GRACE = int(os.getenv("DASH_BUSY_SKIP_GRACE", "16"))
+_DASH_BUSY_SKIP_GRACE = int(os.getenv("DASH_BUSY_SKIP_GRACE", "8"))
 _DASH_BUSY_SKIP_COUNT = 0
 # After a failed retry, hold the item for this many seconds before
 # making it eligible again. Prevents one stuck item from monopolising
@@ -2736,7 +2736,7 @@ DART_API_KEY(.env) 필요 — 링크 인입(load_dart)과 같은 키.
 KG 관계(실선)·공유 문서(점선), 토픽 수에 비례해 강한 순으로(토픽당
 평균 1.4개). 별 클릭→위키·KG관계·학습노트·소스문서
 패널, 더블클릭→위키 페이지. 검색(별칭 포함)·상위 토픽 칩·🎲 랜덤·
-줌/맞춤. 내용 바뀌면 자동 갱신, 19~07 KST 다크 테마. 상단 nav 로 모든
+줌/맞춤. 내용 바뀌면 자동 갱신(유니버스는 최대 1시간마다, 삭제 반영은 약 30초), 19~07 KST 다크 테마. 상단 nav 로 모든
 대시보드에서 이동 가능.
 
 자동 기록 (⚖️/📄/💾 칩으로 필터):
@@ -12864,7 +12864,7 @@ async def _refresh_dashboard(ctx: ContextTypes.DEFAULT_TYPE):
     the loop free; regenerate()'s own non-blocking lock prevents
     overlapping runs.
 
-    Yields to ingest. The 15s interval assumed a rebuild is cheap, and
+    Yields to ingest. The original 15s interval assumed a rebuild is cheap, and
     it is not: the universe view alone measured 9.3s, and apscheduler
     logs a "maximum number of running instances reached" skip on
     essentially every tick — i.e. this job runs continuously rather
@@ -12874,7 +12874,7 @@ async def _refresh_dashboard(ctx: ContextTypes.DEFAULT_TYPE):
     (2026-08-30). While any ingest slot is occupied we skip, up to
     _DASH_BUSY_SKIP_GRACE consecutive ticks (~4 min) so a long backlog
     cannot freeze the view outright. An idle bot still refreshes every
-    15s, which is what makes a dashboard delete disappear promptly."""
+    30s, which is what makes a dashboard delete disappear promptly."""
     global _DASH_BUSY_SKIP_COUNT
     if _ACTIVE_INGESTS:
         _DASH_BUSY_SKIP_COUNT += 1
@@ -15012,7 +15012,7 @@ async def cmd_wiki_prune(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await status.edit_text(
             f"✅ 정체 단일소스 {res['acked']}개 보존 확정 (누적 "
             f"{res['total_acked']}개) — lint 정체 목록에서 제외됐어.\n"
-            "대시보드 점검 패널은 다음 렌더 틱(≤15초)에 반영. 앞으로 새로"
+            "대시보드 점검 패널은 다음 렌더 틱(≤30초)에 반영. 앞으로 새로"
             " 정체되는 토픽만 다시 표시돼. 해제는 data/wiki_lint_ack.json"
             " 수동 편집.")
         return
@@ -15169,7 +15169,7 @@ async def cmd_wiki_fix_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                f" {res['remaining']}개 · 실패(가드/오류): {res['failed']}개"
                f" · 이미 깨끗: {res['already_clean']}개\n"
                f"• 실제 비용: ₩{res['cost_krw']:,.0f}\n"
-               f"대시보드 점검 패널은 다음 렌더 틱(≤15초)에 반영.")
+               f"대시보드 점검 패널은 다음 렌더 틱(≤30초)에 반영.")
         if res["remaining_topics"]:
             out += ("\n\n잔존(직접 봐줘 /wiki <토픽>):\n"
                     + ", ".join(res["remaining_topics"][:30]))
@@ -16146,14 +16146,14 @@ def main():
         )
         app.job_queue.run_repeating(
             _refresh_dashboard,
-            # 15s (was 60s) so a dashboard 휴지통 delete drops off the list
-            # within ~15s instead of lingering up to a minute. The DELETE
+            # 30s (60 → 15 → 30, owner 2026-12-26, load): a dashboard 휴지통
+            # delete drops off the list within ~30s. The DELETE
             # removes the qna.db row immediately, but the static index.html
             # only rebuilds on this tick — server.py can't regenerate inline
             # (chroma import → OOM in the 200MB dashboard container). regenerate()
-            # is off-thread + lock-guarded + incremental, so 4× more ticks stay
+            # is off-thread + lock-guarded + incremental, so ticks stay
             # cheap and skip whenever a prior run is still going.
-            interval=15,
+            interval=30,
             first=20,
             name="refresh_dashboard",
         )

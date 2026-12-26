@@ -81,7 +81,7 @@ def _ops_kpi_snapshot(today: dict, mtd: dict, alltime: dict) -> dict:
   """Per-feature spend for the dashboard cost cards, three periods each.
 
   Takes the already-fetched ledger reads rather than issuing its own —
-  regenerate() runs every 15s and this used to re-scan today's window a
+  regenerate() runs every 30s and this used to re-scan today's window a
   second time on every tick. On any failure returns zeros so dashboard
   rendering never breaks.
 
@@ -1800,7 +1800,7 @@ def _render_index(rows: list[dict], stats: dict, token: str = "") -> str:
         parts.append("</div></details>")      # close month-section
 
     parts.append(
-        f"<div class='footer'>생성: {stats['generated_at']} · "
+        f"<div class='footer'>마지막 변경: {stats['generated_at']} · "
         f"{stats['total_qna']:,}건 누적 · 무제한 보관</div>"
     )
     parts.append(f"<script>{_INDEX_JS}</script>")
@@ -2278,7 +2278,7 @@ def _render_commands_page(token: str, lookup_guide: str,
     gen_at = _dt.now(_tz(_td(hours=9))).strftime("%Y-%m-%d %H:%M")
     total_cmds = sum(len(s["entries"]) for s in sections)
     parts.append(
-        f"<div class='footer'>생성: {gen_at} · "
+        f"<div class='footer'>마지막 변경: {gen_at} · "
         f"{total_cmds}개 명령어</div>"
     )
     parts.append(f"<script src='/{token}/console.js' defer></script>")
@@ -2302,8 +2302,10 @@ _DETAIL_MARK_FP: dict[str, str] = {}
 # took 6–7s on the live VM (one core ~45% of the time), and because a
 # tick started at :57 and ran past :03 every minute, auto_pull.sh's
 # once-a-minute CPU sample hit it five times running and force-restarted
-# a healthy bot (2026-12-08 20:03 KST). The KST minute is part of both
-# keys, so the "generated at" stamp still moves at most once a minute.
+# a healthy bot (2026-12-08 20:03 KST). The KST minute was part of both
+# keys until 2026-12-26 (owner), which rebuilt both pages every minute for
+# the footer stamp alone; the stamp now means "last changed". The day still
+# counts for the index (stats' mtd_day), so 오늘 비용 resets at midnight.
 _INDEX_SIG: str | None = None
 _CMD_SIG: str | None = None
 # Per-stage wall time, summed and logged once per _STAGE_LOG_EVERY when
@@ -2512,7 +2514,7 @@ def regenerate() -> None:
         _lap("reads")
         # Skip the index when none of its inputs moved (see _INDEX_SIG).
         # Inputs: the rows (only `important` is mutable on a stored Q&A),
-        # every stats value incl. the KST minute, the memo/alarm marks
+        # every stats value but the footer stamp, the memo/alarm marks
         # _render_index reads for itself, and the source-link map. A
         # failed source-map read (sig None) always re-renders, since the
         # map may then differ with the same key.
@@ -2524,7 +2526,8 @@ def regenerate() -> None:
                     _SOURCE_URL_SIG,
                     [(r.get("id"), r.get("ts"), r.get("important"))
                      for r in rows],
-                    sorted(stats.items()),
+                    sorted((k, v) for k, v in stats.items()
+                           if k != "generated_at"),
                     sorted(_qmemos.items()),
                     sorted((str(k), repr(sorted((v or {}).items())))
                            for k, v in _qalarms.items()),
@@ -2675,9 +2678,9 @@ def regenerate() -> None:
                 cmd_dir.mkdir(parents=True, exist_ok=True)
                 cmd_idx = cmd_dir / "index.html"
                 # Same skip as the index (_CMD_SIG): these inputs are
-                # module constants, so only the KST minute stamp moves.
+                # module constants, so a deploy is what changes them.
                 cmd_sig = _dhl.sha1(repr((
-                    token, generated_at, guide, sorted(paid),
+                    token, guide, sorted(paid),
                     sorted(mutation), sorted(guide_texts.items()),
                 )).encode("utf-8")).hexdigest()
                 if cmd_sig != _CMD_SIG or not cmd_idx.exists():

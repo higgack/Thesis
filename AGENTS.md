@@ -520,12 +520,13 @@ reach the buildx child that keeps holding the lock.
   dashboard refresh (:57 → :03, 6–7s) force-restarted a healthy bot at
   20:03 KST. Don't go back to a point sample for this check.
 - **Universe and KG pages have a rebuild floor** (2026-12-23):
-  `UNIVERSE_MIN_GAP_SEC` 600 / `KG_PAGE_MIN_GAP_SEC` 120. meta.db/kg.db
+  `UNIVERSE_MIN_GAP_SEC` 3600 (600 until 2026-12-26, owner) / `KG_PAGE_MIN_GAP_SEC` 120. meta.db/kg.db
   counts are in their signatures, so during ingest they rebuilt almost
   every 15s tick (Universe `_build_payload` 9–13s of CPU in the bot). A
   KG ★/memo edit (marks.db) still renders at once. Don't drop the floor.
 - `regenerate()` skips the archive index and commands page when their
-  inputs are unchanged (`_INDEX_SIG` / `_CMD_SIG`, KST minute included),
+  inputs are unchanged (`_INDEX_SIG` / `_CMD_SIG`; the footer time is left out since 2026-12-26
+  and means "last changed" — don't put the minute back),
   and logs per-stage timings every 5 min when a run took ≥2s
   ("dashboard regenerate: … avg per stage: …") — read that before
   guessing which render is slow.
@@ -1448,7 +1449,7 @@ RSS 9.2/11GB, CPU/heartbeat 워치독 재시작이 반복됐음. 대용량 PDF�
 처리량의 1/4보다 훨씬 크다). **코드 기본값과 VM `.env`는 따로다** —
 `.env`에 이 변수가 명시돼 있으면 그쪽이 이기므로 코드만 고치면 라이브
 값은 안 바뀐다. `.env` 수정 후엔 `restart`가 아니라
-`docker compose up -d --force-recreate bot` (env_file 재읽기). Dashboard index rebuild = 15s. Host SHARED with `~/stock` +
+`docker compose up -d --force-recreate bot` (env_file 재읽기). Dashboard refresh tick = 30s (15s until 2026-12-26, owner). Host SHARED with `~/stock` +
 `~/stock-trade` (separate host-venv bots, also Vertex via
 `GOOGLE_GENAI_USE_VERTEXAI=true`) — don't eat all RAM. Those aren't
 `higgack/Thesis` (their `gemini_cache_manager.py:137` still passes
