@@ -2222,12 +2222,12 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 🔖 링크 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/links/
 🧪 알파랩(/alpha) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/alpha/
 🌌 유니버스 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/universe/
-🔟 텐배거 /tenbagger
+🔟 텐배거(/tenbagger) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/tenbagger/
 
 <b>【2. 명령어】</b>
 
 📋 <b>조회</b>
-  /find &lt;kw&gt; [N=50](헤더 학습/발행/청크수) · /find_all &lt;kw&gt;(최대 500)
+  /find &lt;kw&gt; [N=50] · /find_all &lt;kw&gt;(최대 500)
   /show &lt;id|kw&gt;(본문 + [🌐 한국어 번역]) · /recent [N]
   /stats · /status · /usage · /cost · /eval · /eval_seed
 
@@ -2262,7 +2262,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 📚 <b>위키</b>(매시·요약 1일1회): /wiki · /wiki_today · /wiki_recent · /wiki_new · /wiki_lint · /wiki_status · /wiki_cost · /wiki_run · /wiki_drain · /wiki_split · /wiki_dedup · /wiki_prune · /wiki_prune_confirm · /wiki_fix · /wiki_fix_confirm · /wiki_rename · /wiki_delete · /wiki_backfill · /wiki_pending · /wiki_failed · /wiki_off · /wiki_on · 상세: /wiki_guide
 
 📒 <b>학습 노트</b>: /notes · /notes_resync · 상세: /notes_guide
-🔖 <b>링크 보관함</b>(링크·파일·글 원본만·₩0): /links [kw] · /links_bind · 상세: /links_guide
+🔖 <b>링크 보관함</b>(원본만·₩0): /links [kw] · /links_bind · 상세: /links_guide
 🎤 <b>KIND IR</b>(18시 노트+RAG): /ir [now]
 
 🇰🇷 <b>한국</b>
@@ -2278,10 +2278,10 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 <b>【3. 핵심】</b> 자료→요약·임베딩·Obsidian · 자연어→도구 · 메모리 7턴
 
 <b>【4. 자연어 트리거】</b>
-🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)·가이던스·차트(자동 보강·경고)
+🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)·가이던스·차트
 
 <b>【5. 자료 인입】</b> URL·PDF·PPTX·DOCX·XLSX·HWP/HWPX·이미지·음성·영상·YouTube·텍스트 전송
-• PDF 텍스트 자동. sparse PDF는 <b>자동 OCR 0p</b> + 3-버튼 [📄 OCR / 📝 텍스트만 / 🚫]. image-only 3p · [OCR] 강제 · 음성=Gemini STT · 영상=Gemini 이해(20MB, 버킷 시 2GB·60분·15분 구간별) · YouTube=자막→음성→Gemini URL(유료) · <b>.txt/.md/.csv 학습 제외</b>
+• sparse PDF는 <b>자동 OCR 0p</b> + 3-버튼 [📄 OCR / 📝 텍스트만 / 🚫]. image-only 3p · 음성=Gemini STT · 영상=Gemini(20MB, 버킷 2GB·60분) · YouTube=자막→음성→Gemini URL(유료) · <b>.txt/.md/.csv 학습 제외</b>
 차단: LinkedIn/FB/IG · Reuters/Bloomberg/WSJ/FT/NYT/WaPo · claude.ai(→PDF로)
 
 <b>【6. 자동 포워딩】</b> .env LISTEN_CHANNELS·LISTEN_PLAIN_CHANNELS
@@ -2294,7 +2294,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 <b>【8. Retry】</b> 자동1회→/failed(🔁3회후폐기) · in_flight→자동재개
 
-<b>【9. 문제해결】</b> 막힘→/queue_panic · CPU과부하→재시작"""
+<b>【9. 문제해결】</b> 막힘→/queue_panic · CPU과부하→자동"""
 
 
 # Detailed multi-section guide for the patent suite. Kept separate
@@ -2923,9 +2923,9 @@ KIND IR자료실(kind.krx.co.kr)은 클라우드 IP를 막아서(403) <b>집 PC<
   🧪 Alpha ⑧ 「IR 이후 주가」: IR 한 종목 vs 같은 날 IR 없던 IR 기업(₩0, Stock이 매일 계산)
 
 <b>🔟 18. 텐배거 (구독 클로드 ₩0 · 백업 Gemini 유료)</b>
-최근 10년 안에 저점에서 <b>10배 이상</b> 오른 미국·한국 상장 종목.
-• <b>/tenbagger</b> 시장별 개수·걸린 기간·최근 달성 5개 + 대시보드 주소
-• 대시보드 🔟 텐배거: 미국·한국 필터와 비교, 업종·산업별 비율, 상승 이유, 달성 뒤 주가,
+최근 10년 안에 저점에서 <b>10배 이상</b> 오른 미국·한국·일본·대만·중국·홍콩 상장 종목.
+• <b>/tenbagger</b> 시장별 개수·걸린 기간·최근 달성 3개씩 + 대시보드 주소
+• 대시보드 🔟 텐배거: 나라별 필터와 비교, 업종·산업별 비율, 상승 이유, 달성 뒤 주가,
   <b>테마를 누르면 같은 테마 종목</b>이 나라와 상관없이 달성 순서로 이어짐,
   전체 목록(줄을 누르면 차트), CSV 내려받기
 • 매주 일요일 10시 이후 갱신. 첫 수집은 몇 시간 걸리고 끝나면 알림 1번

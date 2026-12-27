@@ -1,16 +1,19 @@
-"""🔟 텐배거 — every US/KR listed stock that rose 10x inside the last 10 years.
+"""🔟 텐배거 — listed stocks that rose 10x inside the last 10 years
+(US · KR · JP · TW · CN · HK).
 
 Owner 2026-12-27: company, sector, industry, how long it took, what drove
 it and what the price did afterwards, on its own dashboard page.
 
 Runs as its OWN process (`python -m src.analysis.tenbagger`, started by
-tenbagger_job.py): ~8,000 price series would otherwise compete with the bot
+tenbagger_job.py): ~20,000 price series would otherwise compete with the bot
 for the GIL. Slow on purpose (one Yahoo call a second; the Stock bots share
 this IP) and resumable: every symbol is saved as it arrives. No LLM here.
 
-Sources: TradingView scanner (list, sector/industry, same taxonomy for both
+Sources: TradingView scanner (list, sector/industry, same taxonomy for all
 markets; same request the Stock repo uses) · Yahoo weekly bars + splits ·
-SEC XBRL frames (US yearly revenue/profit) · OpenDART fnlttMultiAcnt (KR).
+SEC XBRL frames (US yearly revenue/profit) · OpenDART fnlttMultiAcnt (KR) ·
+Yahoo yearly figures (the rest; only the last ~4 years, so old rises there
+have no driver).
 
 Definitions (shown on the page — change both together):
 - weekly closes, split-adjusted, no dividends. Low = the lowest close so
@@ -51,17 +54,33 @@ REPORT = DIR / "report.json"
 KST = timezone(timedelta(hours=9))
 X = 10.0
 PAUSE = float(os.getenv("TENBAGGER_PAUSE_SEC", "1.0"))
-PUBLISH_EVERY = 400
+PUBLISH_EVERY = 1000
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 # SEC wants a contact in the UA; a generic one, never the owner's address.
 _SEC_UA = "ResearchBot contact@example.com"
-INDEX = {"US": "^GSPC", "KR": "^KS11"}
-# A weekly close ratio normal trading can't reach: KR ±30% a day = x3.71.
-_MAX_WEEK = {"KR": 3.75, "US": 6.0}
-# Turnover in the 8 weeks around the low, per week, below which it's 저유동성.
-_THIN = {"US": 1e6, "KR": 1e9}
-_MIN_REV = {"US": 1e6, "KR": 1e9}   # smaller base revenue → ratio is noise
+# market → TradingView market, name, flag, currency, index, and:
+#   week  a weekly close ratio normal trading can't reach (KR ±30% a day =
+#         x3.71, CN ±20% = x2.5, TW ±10% = x1.6, each with some room for
+#         resumed trading; US/JP/HK have no tight daily limit)
+#   thin  turnover per week around the low below which it's 저유동성
+#   rev   smaller base revenue → the growth ratio is noise
+# Order = fetch order and column order (US and KR first).
+MARKETS = {
+    "US": dict(tv="america", name="미국", flag="🇺🇸", cur="USD",
+               index="^GSPC", week=6.0, thin=1e6, rev=1e6),
+    "KR": dict(tv="korea", name="한국", flag="🇰🇷", cur="KRW",
+               index="^KS11", week=3.75, thin=1e9, rev=1e9),
+    "JP": dict(tv="japan", name="일본", flag="🇯🇵", cur="JPY",
+               index="^N225", week=6.0, thin=1.5e8, rev=1.5e8),
+    "TW": dict(tv="taiwan", name="대만", flag="🇹🇼", cur="TWD",
+               index="^TWII", week=2.5, thin=3e7, rev=3e7),
+    "CN": dict(tv="china", name="중국", flag="🇨🇳", cur="CNY",
+               index="000001.SS", week=3.75, thin=7e6, rev=7e6),
+    "HK": dict(tv="hongkong", name="홍콩", flag="🇭🇰", cur="HKD",
+               index="^HSI", week=6.0, thin=8e6, rev=8e6),
+}
+_LISTED = ",".join(MARKETS)     # state value once these lists were read
 
 
 class Stop(Exception):
@@ -125,7 +144,7 @@ def _query(mk: str, cols: list[str], start: int) -> dict:
         filt.append({"left": "exchange", "operation": "in_range",
                      "right": ["NYSE", "NASDAQ", "AMEX"]})
     return {
-        "markets": ["america" if mk == "US" else "korea"],
+        "markets": [MARKETS[mk]["tv"]],
         "symbols": {"query": {"types": []}, "tickers": []},
         "options": {"lang": "ko"}, "columns": cols, "filter": filt,
         "filter2": {"operator": "and", "operands": [{"operation": {
@@ -140,8 +159,7 @@ def _query(mk: str, cols: list[str], start: int) -> dict:
 
 
 def fetch_list(mk: str, http) -> list[dict]:
-    url = ("https://scanner.tradingview.com/"
-           f"{'america' if mk == 'US' else 'korea'}/scan")
+    url = f"https://scanner.tradingview.com/{MARKETS[mk]['tv']}/scan"
     cols, rows, seen, start, total = _CORE + _OPT, [], set(), 0, None
     for _ in range(12):
         r = http.post(url, json=_query(mk, cols, start), timeout=30, headers={
@@ -160,6 +178,7 @@ def fetch_list(mk: str, http) -> list[dict]:
             d = dict(zip(cols, it.get("d") or []))
             if it.get("s") and it["s"] not in seen and d.get("name"):
                 seen.add(it["s"])
+                d["_ex"] = it["s"].split(":")[0]
                 rows.append(d)
         start += len(data)
         if not data or (total and start >= total):
@@ -170,23 +189,55 @@ def fetch_list(mk: str, http) -> list[dict]:
     return rows
 
 
-def update_list(http) -> int:
-    out = []
-    for mk in ("US", "KR"):
-        for d in fetch_list(mk, http):
-            t = str(d["name"]).strip().upper()
-            sym = t.replace(".", "-").replace("/", "-") if mk == "US" else t
-            out.append((sym, mk, (d.get("description") or t).strip(),
-                        d.get("sector.tr") or d.get("sector") or "기타",
-                        d.get("industry.tr") or d.get("industry") or "기타",
-                        d.get("market_cap_basic"), d.get("close"),
-                        d.get("fundamental_currency_code") or "",
-                        d.get("total_revenue_ttm"), d.get("net_income_ttm")))
-    with conn() as c:
-        c.execute("UPDATE uni SET live=0")
-        c.executemany("INSERT OR REPLACE INTO uni VALUES"
-                      " (?,?,?,?,?,?,?,?,?,?,1)", out)
-    return len(out)
+def symbol(mk: str, ticker: str, exchange: str) -> str:
+    """Our key. US and KR stay bare (KR's board is found by trying both);
+    the others carry Yahoo's suffix, because 000660 is also a Shenzhen code."""
+    t = ticker.strip().upper()
+    if mk == "US":
+        return t.replace(".", "-").replace("/", "-")
+    if mk == "KR":
+        return t
+    if mk == "JP":
+        return f"{t}.T"
+    if mk == "HK":
+        return f"{t.zfill(4)}.HK"
+    if mk == "TW":
+        return f"{t}.TW" if exchange == "TWSE" else f"{t}.TWO"
+    return t + {"SSE": ".SS", "SZSE": ".SZ"}.get(exchange, ".BJ")
+
+
+def update_list(http) -> tuple[int, list[str]]:
+    """(stocks, markets whose list failed). A failed market keeps last
+    week's list; all of them failing stops the round."""
+    n, bad = 0, []
+    for mk in MARKETS:
+        rows = None
+        for wait in (0, 60):
+            time.sleep(wait)
+            try:
+                rows = fetch_list(mk, http)
+                break
+            except Exception as e:
+                log.warning("list %s failed: %s", mk, type(e).__name__)
+        if not rows:
+            bad.append(mk)
+            continue
+        out = [(symbol(mk, str(d["name"]), d["_ex"]), mk,
+                (d.get("description") or d["name"]).strip(),
+                d.get("sector.tr") or d.get("sector") or "기타",
+                d.get("industry.tr") or d.get("industry") or "기타",
+                d.get("market_cap_basic"), d.get("close"),
+                d.get("fundamental_currency_code") or "",
+                d.get("total_revenue_ttm"), d.get("net_income_ttm"))
+               for d in rows]
+        with conn() as c:
+            c.execute("UPDATE uni SET live=0 WHERE mk=?", (mk,))
+            c.executemany("INSERT OR REPLACE INTO uni VALUES"
+                          " (?,?,?,?,?,?,?,?,?,?,1)", out)
+        n += len(out)
+    if not n:
+        raise Stop("no market list could be read")
+    return n, bad
 
 
 # ── prices ──────────────────────────────────────────────────────────────────
@@ -270,11 +321,11 @@ def analyze(bars: list, splits: list, mk: str) -> tuple[str, float, float, dict 
     e = max(eps, key=lambda e: bars[e["pk"]][1] / bars[e["lo"]][1])
     jump = max(bars[i][1] / bars[i - 1][1]
                for i in range(e["lo"] + 1, e["ach"] + 1))
-    if jump > _MAX_WEEK[mk]:
+    if jump > MARKETS[mk]["week"]:
         return "jump", best, cur, None
     near = [b[1] * b[2] for b in bars[max(0, e["lo"] - 4):e["lo"] + 5]]
     return "ok", best, cur, {**e, "n": len(eps),
-                             "thin": statistics.median(near) < _THIN[mk]}
+                             "thin": statistics.median(near) < MARKETS[mk]["thin"]}
 
 
 def pack(bars: list) -> bytes:
@@ -298,7 +349,7 @@ def _same_stock(bars: list, close) -> bool:
 
 def fetch_one(http, sym: str, mk: str, close, known: str | None):
     """(status, yahoo symbol, bars, splits)."""
-    names = [sym] if mk == "US" else [f"{sym}.KS", f"{sym}.KQ"]
+    names = [f"{sym}.KS", f"{sym}.KQ"] if mk == "KR" else [sym]
     if known in names:
         names.sort(key=lambda n: n != known)
     status = "none"
@@ -313,7 +364,7 @@ def fetch_one(http, sym: str, mk: str, close, known: str | None):
 
 
 def update_prices(http, since: float) -> None:
-    for mk, ix in INDEX.items():
+    for ix in (m["index"] for m in MARKETS.values()):
         got = _get_chart(http, ix)
         if got and got[0]:
             with conn() as c:
@@ -324,7 +375,11 @@ def update_prices(http, since: float) -> None:
             "SELECT u.sym, u.mk, u.close, p.yahoo FROM uni u"
             " LEFT JOIN px p ON p.sym=u.sym"
             " WHERE u.live=1 AND (p.at IS NULL OR p.at < ?)"
-            " ORDER BY u.cap IS NULL, u.cap DESC", (since,)).fetchall()
+            # US and KR first; within each group the biggest of every market
+            # in turn (caps are in local currency, so no direct compare).
+            " ORDER BY u.mk NOT IN ('US','KR'), ROW_NUMBER() OVER"
+            " (PARTITION BY u.mk ORDER BY u.cap IS NULL, u.cap DESC), u.mk",
+            (since,)).fetchall()
     log.info("prices: %d to fetch", len(todo))
     for i, r in enumerate(todo, 1):
         status, yahoo, bars, splits = fetch_one(
@@ -477,6 +532,54 @@ def update_kr_fin(http) -> None:
     _put_fin(merged)
 
 
+def parse_yearly(j: dict, cur: str) -> dict[int, list]:
+    """Yahoo's yearly series → {year: [rev, ni]}. The year is the one most of
+    the fiscal year falls in (a year ending March 2024 = 2023)."""
+    out: dict[int, list] = {}
+    for r in (j.get("timeseries") or {}).get("result") or []:
+        for slot, k in enumerate(("annualTotalRevenue", "annualNetIncome")):
+            for x in r.get(k) or []:
+                v = ((x or {}).get("reportedValue") or {}).get("raw")
+                if v is None or x.get("currencyCode") != cur:
+                    continue
+                y = (date.fromisoformat(x["asOfDate"])
+                     - timedelta(days=183)).year
+                out.setdefault(y, [None, None])[slot] = float(v)
+    return out
+
+
+def update_asia_fin(http) -> None:
+    """JP/TW/CN/HK tenbaggers only, and only those without last year yet."""
+    this = date.today().year
+    with conn() as c:
+        todo = c.execute(
+            "SELECT p.sym, p.yahoo, u.mk FROM px p JOIN uni u ON u.sym=p.sym"
+            " WHERE u.mk NOT IN ('US','KR') AND u.live=1 AND p.ep != ''"
+            " AND NOT EXISTS (SELECT 1 FROM fin f WHERE f.sym=p.sym"
+            " AND f.year >= ?)", (this - 1,)).fetchall()
+    from urllib.parse import quote
+    miss = 0
+    for r in todo:
+        time.sleep(PAUSE)
+        try:
+            f = http.get(
+                "https://query2.finance.yahoo.com/ws/fundamentals-timeseries"
+                f"/v1/finance/timeseries/{quote(r['yahoo'])}"
+                "?type=annualTotalRevenue,annualNetIncome&period1=1420070400"
+                f"&period2={int(time.time())}",
+                headers={"User-Agent": _UA}, timeout=30)
+            if f.status_code != 200:
+                raise Stop(f"HTTP {f.status_code}")
+            got = parse_yearly(f.json(), MARKETS[r["mk"]]["cur"])
+            miss = 0
+        except Exception as e:
+            miss += 1
+            if miss >= 10:           # refused, not a few odd symbols
+                raise Stop(f"yearly figures: {e}") from None
+            continue
+        _put_fin({(r["sym"], y): v for y, v in got.items()})
+
+
 # ── what drove it, in numbers ───────────────────────────────────────────────
 D_PROFIT, D_TURN, D_REV, D_RERATE, D_NONE = (
     "이익 성장", "흑자 전환", "매출 성장", "기대·재평가", "실적 자료 없음")
@@ -498,7 +601,7 @@ def driver(mk: str, fin: dict, lo: date, ach: date, mult: float,
         return {"d": D_NONE}
     (r0, n0), (r1, n1) = fin[b], end
     lm = math.log(mult)
-    rx = r1 / r0 if r0 and r1 and r0 >= _MIN_REV[mk] and r1 > 0 else None
+    rx = r1 / r0 if r0 and r1 and r0 >= MARKETS[mk]["rev"] and r1 > 0 else None
     nx = n1 / n0 if n0 and n1 and n0 > 0 and n1 > 0 else None
     out = {"by": str(b), "ey": e, "r0": r0, "r1": r1, "n0": n0, "n1": n1,
            "rx": rx and round(rx, 2), "nx": nx and round(nx, 2)}
@@ -605,11 +708,11 @@ def build() -> dict:
                            " WHERE p.ep != ''"):
             fin.setdefault(r["sym"], {})[r["year"]] = (r["rev"], r["ni"])
     index = {mk: next((unpack(r["bars"]) for r in px if r["sym"] == ix), [])
-             for mk, ix in INDEX.items()}
+             for mk, ix in ((m, v["index"]) for m, v in MARKETS.items())}
     rows, near, out_rows, base = [], [], [], {}
     count = {mk: {"list": sum(u["mk"] == mk for u in uni.values()),
                   "seen": 0, "ok": 0, "short": 0, "reverse": 0, "jump": 0,
-                  "none": 0, "mismatch": 0} for mk in INDEX}
+                  "none": 0, "mismatch": 0} for mk in MARKETS}
     for p in px:
         u = uni.get(p["sym"])
         if not u:
@@ -632,9 +735,8 @@ def build() -> dict:
         ep, bars = json.loads(p["ep"]), unpack(p["bars"])
         row = episode_row(bars, ep, index[mk])
         lo_d, ach_d = (date.fromisoformat(row[k]) for k in ("lo", "ach"))
-        money = "USD" if mk == "US" else "KRW"
         ttm = ((u["rev_ttm"], u["ni_ttm"])
-               if u["fund_cur"] == money and u["rev_ttm"] else None)
+               if u["fund_cur"] == MARKETS[mk]["cur"] and u["rev_ttm"] else None)
         row |= driver(mk, fin.get(p["sym"], {}), lo_d, ach_d, row["ax"], ttm)
         cap = u["cap"]
         row |= {"s": p["sym"], "y": p["yahoo"], "mk": mk, "nm": u["name"],
@@ -653,7 +755,9 @@ def build() -> dict:
     out_rows.sort(key=lambda r: -r["x"])
     return {"at": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
             "done": st.get("done_at", ""), "err": st.get("err", ""),
-            "count": count, "base": base, "rows": rows, "near": near[:60],
+            "count": count, "base": base, "rows": rows, 
+            "near": [r for mk in MARKETS
+                     for r in [x for x in near if x["mk"] == mk][:60]],
             "out": out_rows}
 
 
@@ -667,7 +771,7 @@ def publish() -> dict:
 
 
 def last_sunday(now: datetime | None = None) -> datetime:
-    """Latest Sunday 10:00 KST: both markets have closed the week."""
+    """Latest Sunday 10:00 KST: every market has closed the week."""
     now = now or datetime.now(KST)
     d = (now - timedelta(days=(now.weekday() + 1) % 7)).replace(
         hour=10, minute=0, second=0, microsecond=0)
@@ -675,8 +779,11 @@ def last_sunday(now: datetime | None = None) -> datetime:
 
 
 def due() -> bool:
-    """A round is owed: never finished, or none since last Sunday."""
-    return float(get_state().get("done") or 0) < last_sunday().timestamp()
+    """A round is owed: never finished, none since last Sunday, or a market
+    was added since."""
+    st = get_state()
+    return (float(st.get("done") or 0) < last_sunday().timestamp()
+            or st.get("listed") != _LISTED)
 
 
 def run() -> None:
@@ -695,18 +802,25 @@ def run() -> None:
     errs = []
     yh = cffi.Session(impersonate="chrome")
     with httpx.Client(follow_redirects=True) as web:
-        if st.get("listed") != "1":
-            log.info("list: %d stocks", update_list(web))
-            set_state(listed=1)
+        # Also re-read when a market was added mid-round: what is already
+        # fetched stays fetched.
+        if st.get("listed") != _LISTED:
+            n, bad = update_list(web)
+            log.info("list: %d stocks", n)
+            set_state(listed=_LISTED, bad=",".join(bad))
         update_prices(yh, since)
         publish()
-        for name, fn in (("SEC", update_us_fin), ("DART", update_kr_fin)):
+        for name, fn, http in (
+                ("SEC", update_us_fin, web), ("DART", update_kr_fin, web),
+                ("일본·대만·중국·홍콩", update_asia_fin, yh)):
             try:
-                fn(web)
+                fn(http)
             except Exception as e:
                 # type only: an httpx message can carry the URL and its key
                 log.warning("%s financials failed: %s", name, type(e).__name__)
                 errs.append(f"{name} 실적 {type(e).__name__}")
+    errs += [f"{MARKETS[mk]['name']} 종목 목록"
+             for mk in (get_state().get("bad") or "").split(",") if mk in MARKETS]
     set_state(done=time.time(), err=" · ".join(errs),
               done_at=datetime.now(KST).strftime("%Y-%m-%d %H:%M"))
     rep = publish()

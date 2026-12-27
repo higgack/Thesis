@@ -46,7 +46,7 @@ THEMES = ("AI 반도체", "HBM·메모리", "반도체 장비·소재", "AI 데�
           "석유·가스", "금·은", "구리·리튬·희토류", "우라늄", "해운", "건설·인프라",
           "밈주식", "정치 테마")
 
-_SYSTEM = f"""너는 주식 시장을 오래 본 애널리스트다. 미국·한국 상장사가 저점에서 10배 오른 구간을 보고, 그 구간에 주가를 움직인 가장 큰 이유를 회사마다 한 줄로 적는다.
+_SYSTEM = f"""너는 주식 시장을 오래 본 애널리스트다. 미국·한국·일본·대만·중국·홍콩 상장사가 저점에서 10배 오른 구간을 보고, 그 구간에 주가를 움직인 가장 큰 이유를 회사마다 한 줄로 적는다.
 
 규칙
 - 네가 확실히 아는 사실만 쓴다. 그 회사나 그 시기를 잘 모르면 분류는 「판단 불가」, 이유는 「-」로 둔다. 짐작으로 채우지 않는다.
@@ -102,8 +102,8 @@ def _describe(i: int, r: dict) -> str:
         if v is None:
             return "?"
         return (f"{v / 1e6:,.0f}백만달러" if r["mk"] == "US"
-                else f"{v / 1e8:,.0f}억원")
-    s = (f"{i}. {r['nm']} ({r['s']}, {'미국' if r['mk'] == 'US' else '한국'}, "
+                else f"{v / 1e8:,.0f}억 {T.MARKETS[r['mk']]['cur']}")
+    s = (f"{i}. {r['nm']} ({r['s']}, {T.MARKETS[r['mk']]['name']}, "
          f"{r['ind']}) 저점 {r['lo'][:7]} → 10배 {r['ach'][:7]}, "
          f"고점 {r['pk'][:7]} {r['x']}배")
     if r.get("by"):
@@ -208,11 +208,12 @@ async def _story_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 def _text() -> str:
     e = lambda s: html.escape(str(s), quote=False)  # noqa: E731
     if not T.REPORT.exists():
-        return ("<b>🔟 텐배거</b>\n아직 첫 수집 중이야. 종목이 약 8천 개라 "
+        return ("<b>🔟 텐배거</b>\n아직 첫 수집 중이야. 종목이 약 2만 개라 "
                 "몇 시간 걸리고, 끝나면 여기로 알려줄게.")
     d = json.loads(T.REPORT.read_text(encoding="utf-8"))
     lines = ["<b>🔟 텐배거</b> 최근 10년, 저점에서 10배 이상 오른 종목"]
-    for mk, name in (("US", "🇺🇸 미국"), ("KR", "🇰🇷 한국")):
+    for mk, m in T.MARKETS.items():
+        name = f"{m['flag']} {m['name']}"
         rows, n = [r for r in d["rows"] if r["mk"] == mk], d["count"][mk]
         if not rows:
             continue
@@ -221,7 +222,7 @@ def _text() -> str:
         lines.append(f"\n<b>{name}</b> {len(rows)}개 (확인 {n['seen']:,}/"
                      f"{n['list']:,}종목) · 달성까지 보통 {mo:.0f}개월 · "
                      f"지금도 10배 이상 {still}개")
-        new = sorted(rows, key=lambda r: r["ach"], reverse=True)[:5]
+        new = sorted(rows, key=lambda r: r["ach"], reverse=True)[:3]
         lines.append("최근 달성: " + ", ".join(
             f"{e(r['nm'])}({r['ach'][:7]})" for r in new))
     lines.append(f"\n기준 {e(d['at'])}" + (f" · ⚠️ {e(d['err'])}" if d["err"]

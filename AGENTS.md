@@ -1051,11 +1051,11 @@ AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
 
 ## 🔟 텐배거 (`src/analysis/tenbagger*.py`, `src/dashboard/tenbagger_render.py`, 2026-12-27)
 
-Owner request: US + KR stocks that rose 10x inside the last 10 years, on
-their own page right after 🌌 Universe in every nav.
+Owner request: stocks that rose 10x inside the last 10 years (US + KR; JP,
+TW, CN, HK added the same day — `tenbagger.MARKETS`), on their own page right after 🌌 Universe in every nav.
 - **The collector is a separate process** (`python -m src.analysis.tenbagger`,
   started by the bot's hourly `tenbagger_collect` job when `due()`: weekly,
-  after Sunday 10:00 KST). ~8,000 Yahoo calls at 1/s, so a round takes
+  after Sunday 10:00 KST). ~20,000 Yahoo calls at 1/s, so a round takes
   hours; it is resumable per symbol. Don't move it into the bot (GIL) and
   don't await it in the job (PTB waits for jobs on stop → slow deploys).
 - `data/tenbagger/tenbagger.db` (in the backup for the `story` table) →
@@ -1071,6 +1071,9 @@ their own page right after 🌌 Universe in every nav.
   backup 1h. Labelled 「클로드/Gemini 의견」 per stock because nothing checks them against articles. The same call picks 1–2 themes
   from the fixed `THEMES` list (free wording wouldn't link stocks); a
   renamed theme orphans stored rows.
+- Keys: US/KR bare, the rest with Yahoo's suffix (Shenzhen and KRX codes
+  collide). Adding a market = one `MARKETS` row + `symbol()` + the page's
+  cap bins; the running round picks it up without refetching the others.
 - httpx INFO is silenced in the child: the DART key is in the URL. The SEC
   User-Agent uses a generic contact, never the owner's address.
 - Same sources as the Stock repo (TradingView scanner taxonomy, Yahoo, SEC,
