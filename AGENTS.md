@@ -1064,9 +1064,11 @@ their own page right after 🌌 Universe in every nav.
   fold: change both. Reverse splits and impossible weekly jumps are left
   out but listed. Delisted stocks are missing (survivorship) — the page
   says so at the top; don't drop that line.
-- **₩0**: reasons come from the Claude plan in bundles of 12 every 10 min
-  (`tenbagger_story`), no Gemini fallback, labelled 「클로드 의견」 because
-  nothing checks them against articles. The same call picks 1–2 themes
+- Reasons come from the Claude plan (₩0) in bundles of 12 every 10 min
+  (`tenbagger_story`). Claude paused, off or unusable → Gemini
+  `ANSWER_MODEL` writes that bundle (paid, purpose `tenbagger`; owner
+  2026-12-27); Claude merely busy → wait. A failed Gemini call pauses the
+  backup 1h. Labelled 「클로드/Gemini 의견」 per stock because nothing checks them against articles. The same call picks 1–2 themes
   from the fixed `THEMES` list (free wording wouldn't link stocks); a
   renamed theme orphans stored rows.
 - httpx INFO is silenced in the child: the DART key is in the URL. The SEC

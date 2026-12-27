@@ -645,6 +645,7 @@ def build() -> dict:
         s = story.get(p["sym"])
         if s and s["text"] and s["key"] == ep_key(row):
             row |= {"cat": s["cat"], "why": s["text"],
+                    "ai": "Gemini" if "gemini" in (s["model"] or "") else "클로드",
                     "th": [x for x in (s["themes"] or "").split(",") if x]}
         rows.append(row)
     rows.sort(key=lambda r: -r["x"])

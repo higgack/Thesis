@@ -231,7 +231,7 @@ add('순이익',cash(r.n0,r.mk)+' → '+cash(r.n1,r.mk)+(r.nx?' · '+X(r.nx):'')
 if(r.n>1)add('10배 상승 횟수','10년 안에 '+r.n+'번 (가장 큰 것만 표시)');
 add('우리 자료',r.kb?'최근 90일 언급 '+num(r.kb)+'건':'최근 90일 언급 없음');
 return "<div class='dt'><div>"+chart(r)+"</div><div><p><b>"+esc(r.d)+'</b>'+(r.cat?' · '+esc(r.cat):'')+'</p><p>'+
-(r.why?esc(r.why)+" <span class='tag'>클로드 의견</span>":"<span class='note'>이유 설명은 아직 없음</span>")+'</p><dl>'+L.join('')+
+(r.why?esc(r.why)+" <span class='tag'>"+esc(r.ai||'클로드')+" 의견</span>":"<span class='note'>이유 설명은 아직 없음</span>")+'</p><dl>'+L.join('')+
 "</dl><p class='note'><a href='https://finance.yahoo.com/quote/"+encodeURIComponent(r.y)+"' target='_blank' rel='noopener'>야후 차트 열기</a></p></div></div>"+peers(r)}
 function flag(r){return r.mk==='US'?'🇺🇸 ':'🇰🇷 '}
 function nations(){var a=rows(1),G=['US','KR'].map(function(m){return a.filter(function(r){return r.mk===m})}),plain=!st.drv&&!st.th&&!st.q&&st.thin;
@@ -281,8 +281,8 @@ document.addEventListener('keydown',function(e){if(e.key==='Enter'&&/^(r|fr)$/.t
 $('thin').onchange=function(){st.thin=!this.checked;draw()};
 $('q').oninput=function(){st.q=this.value.trim();st.n=50;draw()};
 $('more').onclick=function(){st.n+=100;list(rows())};
-$('csv').onclick=function(){var H=['시장','종목','기업','업종','산업','저점일','10배 달성일','걸린 개월','최고일','최고 배수','현재 배수','달성 3개월 뒤','6개월 뒤','1년 뒤','2년 뒤','지수 대비 1년','1년 안 최대 하락','실적 유형','매출 배수','순이익 배수','이유 분류','테마','이유(클로드)','저유동성'],
-K=['mk','s','nm','sec','ind','lo','ach','mo','pk','x','now','m3','m6','m12','m24','ex','dd','d','rx','nx','cat','th','why','thin'];
+$('csv').onclick=function(){var H=['시장','종목','기업','업종','산업','저점일','10배 달성일','걸린 개월','최고일','최고 배수','현재 배수','달성 3개월 뒤','6개월 뒤','1년 뒤','2년 뒤','지수 대비 1년','1년 안 최대 하락','실적 유형','매출 배수','순이익 배수','이유 분류','테마','이유(AI)','작성','저유동성'],
+K=['mk','s','nm','sec','ind','lo','ach','mo','pk','x','now','m3','m6','m12','m24','ex','dd','d','rx','nx','cat','th','why','ai','thin'];
 var s=[H].concat(rows().map(function(r){return K.map(function(k){return r[k]})})).map(function(l){return l.map(function(v){v=v==null?'':String(v);
 if(/^[=+@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'}).join(',')}).join('\r\n');
 var a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+s],{type:'text/csv'}));a.download='tenbagger_'+D.at.slice(0,10)+'.csv';a.click()};
@@ -333,7 +333,7 @@ def _method(d: dict) -> str:
         "<li><b>실적 유형</b>: 저점 전 해와 달성한 해를 비교. 순이익 증가가 주가 상승의 절반 이상을 "
         "설명하면 이익 성장, 적자에서 흑자가 됐으면 흑자 전환, 매출이 절반 이상을 설명하면 매출 성장, "
         "그 외는 기대·재평가(실적보다 주가가 앞서감).</li>"
-        "<li><b>이유 분류·설명·테마</b>: 구독 클로드가 아는 것을 쓴 의견이다. 기사로 확인한 것이 아니므로 "
+        "<li><b>이유 분류·설명·테마</b>: 구독 클로드가 아는 것을 쓴 의견이고, 클로드를 못 쓸 때는 Gemini가 대신 쓴다(종목 상세에 표시). 기사로 확인한 것이 아니므로 "
         "투자 판단 전에는 따로 확인해야 한다.</li>"
         "<li><b>저점 시총</b>: 지금 시총을 주가 배수로 나눈 추정치. 그동안 주식 수가 늘었으면 실제보다 "
         "크게 나온다.</li>"
@@ -384,14 +384,14 @@ def _page(token: str, d: dict | None) -> str:
         "<section><h2>저점에서 10배까지 걸린 기간</h2><div id='dur'></div></section></div>"
         "<div class='two'><section><h2>업종</h2><div class='tw' id='sec'></div></section>"
         "<section><h2>산업</h2><div class='tw' id='ind'></div></section></div>"
-        "<section><h2>테마 <span class='tag'>클로드 의견</span></h2>"
+        "<section><h2>테마 <span class='tag'>AI 의견</span></h2>"
         "<p class='note' style='margin:0 0 8px'>테마를 누르면 미국·한국 종목이 달성 순서로 이어진다.</p>"
         "<div id='themes'></div></section>"
         "<section id='flowbox' style='display:none'><h2 id='flowt'></h2>"
         "<p class='note' style='margin:0 0 8px'>굵은 막대 = 저점에서 10배까지, 가는 선 = 최고점까지. "
         "줄을 누르면 그 종목 상세로 간다.</p><div id='flow'></div></section>"
         "<div class='two'><section><h2>실적으로 본 상승 이유</h2><div id='drv'></div></section>"
-        "<section><h2>사건으로 본 상승 이유 <span class='tag'>클로드 의견</span></h2>"
+        "<section><h2>사건으로 본 상승 이유 <span class='tag'>AI 의견</span></h2>"
         "<div id='cat'></div></section></div>"
         "<section><h2>10배가 된 뒤 주가 (달성 시점 대비, 중앙값)</h2><div id='after'></div></section>"
         "<section><h2>저점일 때 회사 크기 (시가총액 추정)</h2><div class='two' id='caps' "

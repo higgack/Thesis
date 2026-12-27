@@ -2,8 +2,8 @@
 rise, and /tenbagger (owner only).
 
 The collector (tenbagger.py) is a separate process. The stories use the
-owner's Claude plan in bundles and have NO Gemini fallback: without Claude
-the column simply stays empty, so this feature never costs money.
+owner's Claude plan in bundles of 12; when Claude gives nothing usable,
+Gemini (ANSWER_MODEL, paid) writes that bundle (owner 2026-12-27).
 """
 from __future__ import annotations
 
@@ -13,12 +13,13 @@ import json
 import logging
 import re
 import sys
+import time
 
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 from .. import config
-from ..llm import claude_sub
+from ..llm import claude_sub, gemini
 from . import tenbagger as T
 from .telegram import _dash_base
 
@@ -27,6 +28,7 @@ log = logging.getLogger(__name__)
 BUNDLE = 12
 _TRIES = 3
 _child_lock = asyncio.Lock()
+_gemini_off_until = 0.0
 _round_task: asyncio.Task | None = None   # keeps the task alive
 
 CATS = ("기술·제품 수요", "신약·임상", "원자재·업황", "실적 회복·구조조정",
@@ -118,7 +120,7 @@ def _save(rows: list[dict], got: dict, model: str) -> None:
                 cat, themes, text = got[i]
                 c.execute("INSERT OR REPLACE INTO story VALUES (?,?,?,?,?,0,?)",
                           (r["s"], key, cat,
-                           text or "클로드가 확실한 이유를 모른다고 답함", model,
+                           text or "확실한 이유를 모른다고 답함", model,
                            themes))
             else:
                 c.execute(
@@ -162,22 +164,40 @@ async def _collect_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     _round_task = asyncio.create_task(_round(ctx.bot))
 
 
+async def _gemini(user: str) -> tuple[str, str] | None:
+    """Backup for a bundle Claude did not deliver. A failed call (outage,
+    timeout) pauses the backup for an hour instead of paying every 10 min."""
+    global _gemini_off_until
+    if time.monotonic() < _gemini_off_until:
+        return None
+    model = config.ANSWER_MODEL
+    try:
+        text = await gemini.complete(model, _SYSTEM, user, max_tokens=4000,
+                                     purpose="tenbagger", timeout=120)
+    except Exception as e:
+        _gemini_off_until = time.monotonic() + 3600
+        log.warning("tenbagger: gemini backup failed (%s), pausing 1h",
+                    type(e).__name__)
+        return None
+    return text, model
+
+
 async def _story_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     # Financials arrive at the end of a round, and the prompt needs them.
-    if (claude_sub.busy() or not claude_sub.available()
+    # Claude merely busy with a note = wait for the next turn, not Gemini.
+    if ((claude_sub.available() and claude_sub.busy())
             or not (await asyncio.to_thread(T.get_state)).get("done")):
         return
     rows = await asyncio.to_thread(_todo)
     if not rows:
         return
+    user = "\n".join(_describe(i, r) for i, r in enumerate(rows, 1))
     got = await claude_sub.try_claude(
-        _SYSTEM, "\n".join(_describe(i, r) for i, r in enumerate(rows, 1)),
-        max_tokens=4000, purpose="tenbagger",
+        _SYSTEM, user, max_tokens=4000, purpose="tenbagger",
         ok=lambda t: bool(_parse(t, len(rows))))
     if not got:
-        # A pause (quota, login) is not the companies' fault: no try spent.
-        if claude_sub.available():
-            await asyncio.to_thread(_save, rows, {}, "")
+        got = await _gemini(user)
+    if not got:      # neither answered: not the companies' fault, no try spent
         return
     await asyncio.to_thread(_save, rows, _parse(got[0], len(rows)), got[1])
     if not _child_lock.locked():     # a running round publishes by itself
