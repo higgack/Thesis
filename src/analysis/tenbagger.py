@@ -11,6 +11,7 @@ this IP) and resumable: every symbol is saved as it arrives. No LLM here.
 
 Sources: TradingView scanner (list, sector/industry, same taxonomy for all
 markets; same request the Stock repo uses) · Yahoo weekly bars + splits ·
+Naver charts (second look, not TW; the addresses pykrx and Stock use) ·
 SEC XBRL frames (US yearly revenue/profit) · OpenDART fnlttMultiAcnt (KR) ·
 EDINET annual reports (JP, needs EDINET_API_KEY) · FinMind (TW) · Eastmoney
 (CN, HK). Yahoo yearly figures (~4 years) only fill what those lack. Request
@@ -20,9 +21,15 @@ Definitions (shown on the page — change both together):
 - weekly closes, split-adjusted, no dividends. Low = the lowest close so
   far; achieved = first weekly close >= 10x that low. A close at or below
   the low ends the episode. One row per company: its highest episode.
-- a stock with a reverse split in the window is left out; so is one whose
-  rise contains a weekly jump normal trading can't make (bad data, or an
-  unadjusted corporate action).
+- splits: Yahoo's prices are already adjusted. A split Yahoo lists but did
+  not apply is applied here (fix_splits). A move that looks like a split
+  nobody lists (close to 1/n or n, turnover unchanged) is never corrected:
+  the stock is flagged, or left out when its 10x depends on it.
+- a stock near 10x or with a suspicious step gets a second look at Naver's
+  prices (KR: 수정주가, always believed; US/JP/CN/HK: where the two step
+  apart, the calmer one is believed) or, in TW, the official split, par
+  value and capital reduction lists.
+- left out: a rise that contains a weekly jump normal trading can't make.
 - only stocks listed TODAY are in the list, so delisted ones are missing
   and every "afterwards" number is on the optimistic side.
 """
@@ -34,6 +41,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import statistics
 import sys
@@ -85,6 +93,8 @@ MARKETS = {
 _LISTED = ",".join(MARKETS)     # state value once these lists were read
 _FIN_VER = "2"     # bump when a source of yearly figures is added: the next
 #                    start then redoes the figures only, not the prices
+_PX_VER = "2"      # bump when analyze() changes: prices are read again, new
+#                    stocks first, because only tenbaggers' bars are stored
 
 
 class Stop(Exception):
@@ -117,6 +127,9 @@ def conn():
             " sym TEXT, fy_end TEXT, read INTEGER DEFAULT 0);"
             # when a company's figures were last read (FinMind, Eastmoney)
             "CREATE TABLE IF NOT EXISTS finat (sym TEXT PRIMARY KEY, at REAL);"
+            # KR: capital filings (감자·합병·증자) of the tenbaggers
+            "CREATE TABLE IF NOT EXISTS act (sym TEXT, day TEXT, what TEXT,"
+            " PRIMARY KEY (sym, day, what));"
             "CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT);")
         yield c
         c.commit()
@@ -306,12 +319,52 @@ def _despike(bars: list) -> list:
     return out
 
 
-def analyze(bars: list, splits: list, mk: str) -> tuple[str, float, float, dict | None]:
-    """(status, best multiple, multiple now, episode or None). status:
-    ok · short (<26 weeks) · reverse · jump."""
-    bars = _despike(bars)
-    if len(bars) < 26:
-        return "short", 0.0, 0.0, None
+def fix_splits(bars: list, splits: list) -> tuple[list, int]:
+    """Apply the listed splits whose step is still in the prices. (bars,
+    how many). Unadjusted = that week's move is close to 1/ratio; the slack
+    grows with the ratio, since a week also holds normal trading."""
+    out, n = [list(b) for b in bars], 0
+    for d, r in splits:
+        size = abs(math.log(r))
+        if size < math.log(1.4):       # too close to a normal week to tell
+            continue
+        w = bisect_right([b[0] for b in out], d) - 1
+        # the week of the split, or the next one (time zones, late trading)
+        near = [i for i in (w, w + 1) if 0 < i < len(out)]
+        i = min(near, default=None, key=lambda i: abs(
+            math.log(out[i][1] / out[i - 1][1] * r)))
+        if i is None or abs(math.log(out[i][1] / out[i - 1][1] * r)) > .35 * size:
+            continue
+        for b in out[:i]:
+            b[1] /= r
+            b[2] *= r
+        n += 1
+    return out, n
+
+
+def _odd_steps(bars: list) -> list[tuple[int, float]]:
+    """[(index, factor)…]: weekly moves that look like a split or merger
+    nobody lists: close to 1/n or n while turnover did not grow. A crash or a
+    real doubling comes with a burst of trading; a split does not."""
+    out = []
+    for i in range(1, len(bars)):
+        m = bars[i][1] / bars[i - 1][1]
+        if .56 < m < 1.8:
+            continue
+        big = max(m, 1 / m)
+        n = min((2, 3, 4, 5, 6, 7, 8, 10, 15, 20, 25, 30, 40, 50, 100),
+                key=lambda n: abs(math.log(big / n)))
+        if abs(math.log(big / n)) > .11:
+            continue
+        before = [b[1] * b[2] for b in bars[max(0, i - 8):i] if b[2]]
+        if before and bars[i][1] * bars[i][2] > 2 * statistics.median(before):
+            continue
+        out.append((i, float(n) if m > 1 else 1 / n))
+    return out
+
+
+def _episode(bars: list) -> tuple[float, float, dict | None]:
+    """(best multiple, multiple now, highest 10x episode)."""
     lo, best, eps, ep = 0, 1.0, [], None
     for i, (_d, c, _v) in enumerate(bars):
         if c <= bars[lo][1]:
@@ -325,18 +378,67 @@ def analyze(bars: list, splits: list, mk: str) -> tuple[str, float, float, dict 
         if ep and c > bars[ep["pk"]][1]:
             ep["pk"] = i
     cur = bars[-1][1] / bars[lo][1]
-    if any(r < 1 and d >= bars[0][0] for d, r in splits):
-        return "reverse", best, cur, None
     if not eps:
-        return "ok", best, cur, None
+        return best, cur, None
     e = max(eps, key=lambda e: bars[e["pk"]][1] / bars[e["lo"]][1])
-    jump = max(bars[i][1] / bars[i - 1][1]
-               for i in range(e["lo"] + 1, e["ach"] + 1))
-    if jump > MARKETS[mk]["week"]:
-        return "jump", best, cur, None
+    return best, cur, {**e, "n": len(eps)}
+
+
+def _spac(bars: list, splits: list, mk: str) -> bool:
+    """Began as a blank-cheque company: half a year flat at the issue price
+    ($10, 2,000원) in the prices of that time. An estimate."""
+    band = {"US": (9.4, 10.9), "KR": (1900, 2300)}.get(mk)
+    if not band or len(bars) < 26:
+        return False
+    raw = []
+    for d, c, _v in bars[:26]:
+        for day, r in splits:
+            if day > d:
+                c *= r
+        raw.append(c)
+    return (band[0] <= statistics.median(raw) <= band[1]
+            and max(raw) <= 1.1 * min(raw))
+
+
+def analyze(bars: list, splits: list, mk: str, sure: str = "9") -> tuple[
+        str, float, float, dict | None, list]:
+    """(status, best multiple, multiple now, episode or None, the bars the
+    episode's indexes refer to). status: ok · short (<26 weeks) · jump ·
+    split / merge (10x only without / only with an unlisted split step).
+    ep["fl"] = cautions: rs reverse split in the window · fix split applied
+    here · odd suspicious step left as it is · spac. From the day `sure` on
+    the steps were confirmed by adjusted prices from a second source."""
+    spac = _spac(bars, splits, mk)
+    bars, fixed = fix_splits(_despike(bars), splits)
+    if len(bars) < 26:
+        return "short", 0.0, 0.0, None, bars
+    best, cur, e = _episode(bars)
+    odd = [x for x in _odd_steps(bars) if bars[x[0]][0] < sure]
+    if odd:
+        alt = [list(b) for b in bars]
+        for i, f in odd:
+            for b in alt[:i]:
+                b[1] *= f
+        best2, cur2, e2 = _episode(alt)
+        if e2 and not e:
+            return "split", best2, cur2, None, bars
+        if e and not e2:
+            return "merge", best, cur, None, bars
+    if not e:
+        return "ok", best, cur, None, bars
+    up = [bars[i][1] / bars[i - 1][1] for i in range(e["lo"] + 1, e["pk"] + 1)]
+    if max(up[:e["ach"] - e["lo"]]) > MARKETS[mk]["week"]:
+        return "jump", best, cur, None, bars
     near = [b[1] * b[2] for b in bars[max(0, e["lo"] - 4):e["lo"] + 5]]
-    return "ok", best, cur, {**e, "n": len(eps),
-                             "thin": statistics.median(near) < MARKETS[mk]["thin"]}
+    fl = [k for k, on in (
+        ("rs", any(r < 1 and d >= bars[0][0] for d, r in splits)),
+        ("fix", fixed),
+        ("odd", any(i > e["lo"] for i, _f in odd)
+         or max(up) > MARKETS[mk]["week"]),
+        ("spac", spac)) if on]
+    return "ok", best, cur, {
+        **e, "fl": fl,
+        "thin": statistics.median(near) < MARKETS[mk]["thin"]}, bars
 
 
 def pack(bars: list) -> bytes:
@@ -374,6 +476,208 @@ def fetch_one(http, sym: str, mk: str, close, known: str | None):
     return status, "", [], []
 
 
+# ── second look ─────────────────────────────────────────────────────────────
+_miss = {"KR": 0, "US": 0, "JP": 0, "CN": 0, "HK": 0}
+_STEP = math.log(1.2)
+
+
+def _weekly(days: list) -> list:
+    """[(date, close, volume)…] → last close and summed volume per week,
+    dated by its Monday like Yahoo's."""
+    out: dict[str, list] = {}
+    for d, c, v in sorted(days):
+        k = (d - timedelta(days=d.weekday())).isoformat()
+        out[k] = [k, c, v + (out[k][2] if k in out else 0)]
+    return [out[k] for k in sorted(out)]
+
+
+def parse_naver(xml: str) -> list:
+    """KR: <item data="yyyymmdd|open|high|low|close|volume"/>."""
+    got = []
+    for x in re.findall(r'<item data="([^"]+)"', xml):
+        v = x.split("|")
+        try:
+            d, c = datetime.strptime(v[0], "%Y%m%d").date(), float(v[4])
+            if c > 0:
+                got.append((d, c, float(v[5] or 0)))
+        except (ValueError, IndexError):
+            continue
+    return _weekly(got)
+
+
+def parse_naver_world(j) -> list:
+    """The foreign chart: rows of localDate, closePrice, volume (the list may
+    sit under a key; same reading as Stock's chart_data.py)."""
+    rows = j if isinstance(j, list) else next(
+        (v for v in (j or {}).values() if isinstance(v, list)), [])
+    got = []
+    for x in rows:
+        try:
+            d = datetime.strptime(
+                str(x["localDate"]).replace("-", "")[:8], "%Y%m%d").date()
+            c = float(str(x["closePrice"]).replace(",", ""))
+            v = float(str(x.get("accumulatedTradingVolume") or 0).replace(",", ""))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if c > 0:
+            got.append((d, c, v))
+    return _weekly(got)
+
+
+def naver_bars(http, sym: str, mk: str, start: str, close) -> list:
+    """Weekly closes since `start`, [] when there is no usable series. 15
+    stocks in a row without one = blocked: that market isn't asked again
+    in this run."""
+    if _miss.get(mk, 99) >= 15:
+        return []
+    kr, got = mk == "KR", []
+    # Reuters codes; a US stock's ending depends on its exchange.
+    for code in ([f"{sym}.O", sym, f"{sym}.N", f"{sym}.K", f"{sym}.A"]
+                 if mk == "US" else [sym]):
+        time.sleep(PAUSE / 2)
+        try:
+            r = http.get(
+                "https://fchart.stock.naver.com/sise.nhn" if kr else
+                f"https://api.stock.naver.com/chart/foreign/item/{code}/day",
+                timeout=30, headers={"User-Agent": _UA,
+                                     "Referer": "https://m.stock.naver.com/"},
+                params={"symbol": code, "timeframe": "week", "count": "540",
+                        "requestType": "0"} if kr else {
+                    "startDateTime": start.replace("-", "") + "0000",
+                    "endDateTime": f"{date.today():%Y%m%d}0000"})
+            if r.status_code == 200:
+                got = (parse_naver(r.text) if kr
+                       else parse_naver_world(r.json()))
+        except Exception as e:
+            log.info("naver %s: %s", code, type(e).__name__)
+        got = [b for b in got if b[0] >= start]
+        if _same_stock(got, close):
+            _miss[mk] = 0
+            return got
+    _miss[mk] += 1
+    if _miss[mk] == 15:
+        log.warning("naver has nothing for %s: no second look in this run", mk)
+    return []
+
+
+def reconcile(bars: list, other: list, trust: bool) -> tuple[list, int]:
+    """Take out the steps the other source does not have. A step = the ratio
+    of the two series moves to a new level and stays there (4-week medians, so
+    a week counted differently is none). Where they part, the source with the
+    bigger move that week missed the adjustment; `trust` = the other is known
+    to be adjusted and always right. (bars, steps taken out)."""
+    out, theirs = [list(b) for b in bars], {b[0]: b[1] for b in other}
+    at = [i for i, b in enumerate(out) if b[0] in theirs]
+    lr = [math.log(out[i][1] / theirs[out[i][0]]) for i in at]
+    n = 0
+    for k in range(1, len(at)):
+        step = (statistics.median(lr[k:k + 4])
+                - statistics.median(lr[max(0, k - 4):k]))
+        if abs(step) < _STEP or abs(lr[k] - lr[k - 1]) < .7 * abs(step):
+            continue
+        d0, d1 = out[at[k - 1]][0], out[at[k]][0]
+        ours = abs(math.log(bars[at[k]][1] / bars[at[k - 1]][1]))
+        if not trust and ours <= abs(math.log(theirs[d1] / theirs[d0])):
+            continue
+        for b in out[:at[k]]:
+            b[1] *= math.exp(step)
+            b[2] /= math.exp(step)
+        n += 1
+    return out, n
+
+
+def second_look(first: tuple, splits: list, other: list, mk: str) -> tuple:
+    """analyze()'s result again, with the other source's word on each step."""
+    status, best, _cur, ep, bars = first
+    if not other:
+        return first
+    fixed, n = reconcile(bars, other, mk == "KR")
+    # Only KR's second source is known to be adjusted, so only there does
+    # its agreement clear a suspicious step.
+    got = analyze(fixed, splits, mk, other[0][0] if mk == "KR" else "9")
+    if n and best >= X and got[0] == "ok" and not got[3] and status != "split":
+        return ("src", best, _cur, None, bars)     # 10x only before the repair
+    if got[3]:
+        had = (ep or {}).get("fl", [])
+        got[3]["fl"] = [k for k in ("rs", "fix", "odd", "spac") if k in
+                        got[3]["fl"] or (k in ("fix", "spac") and k in had)
+                        ] + ["nv"] * bool(n)
+    return got
+
+
+def _finmind(http, dataset: str, sym: str = "") -> list:
+    try:
+        r = http.get("https://api.finmindtrade.com/api/v4/data", timeout=60,
+                     params={"dataset": dataset, "start_date":
+                             f"{date.today().year - 11}-01-01"}
+                     | ({"data_id": sym.split(".")[0]} if sym else {}))
+        return (r.json().get("data") or []) if r.status_code == 200 else []
+    except Exception as e:
+        log.info("finmind %s: %s", dataset, type(e).__name__)
+        return []
+
+
+_tw_lists: dict[str, list] | None = None
+
+
+def tw_events(rows: list, before: str, after: str) -> dict[str, list]:
+    """{stock number: [[date, ratio]…]} from an exchange list: the last price
+    before the halt and the reference price after it."""
+    out: dict[str, list] = {}
+    for x in rows:
+        a, z = _num(x.get(before)), _num(x.get(after))
+        if a and z and a > 0 and z > 0 and x.get("date"):
+            out.setdefault(str(x.get("stock_id")), []).append(
+                [str(x["date"])[:10], a / z])
+    return out
+
+
+def tw_splits(http, sym: str, known: list, odd: bool) -> list:
+    """Yahoo's splits + the official lists: splits and par value changes for
+    the whole market in two calls, capital reductions (one call per stock)
+    only for a suspicious one."""
+    global _tw_lists
+    if _tw_lists is None:
+        _tw_lists = {}
+        for ds, a, z in (("TaiwanStockSplitPrice", "before_price", "after_price"),
+                         ("TaiwanStockParValueChange", "before_close",
+                          "after_ref_close")):
+            for k, v in tw_events(_finmind(http, ds), a, z).items():
+                _tw_lists.setdefault(k, []).extend(v)
+        log.info("TW split lists: %d stocks", len(_tw_lists))
+    code = sym.split(".")[0]
+    more = list(_tw_lists.get(code, ()))
+    if odd:
+        time.sleep(_FINMIND_PAUSE)
+        more += tw_events(
+            _finmind(http, "TaiwanStockCapitalReductionReferencePrice", sym),
+            "ClosingPriceonTheLastTradingDay",
+            "PostReductionReferencePrice").get(code, [])
+    out = [list(x) for x in known]
+    for d, r in sorted(more):
+        # the same event under two dates or in two lists counts once
+        if not any(abs((date.fromisoformat(d) - date.fromisoformat(e)).days) < 45
+                   and (r > 1) == (q > 1) for e, q in out):
+            out.append([d, r])
+    return sorted(out)
+
+
+def look(web, sym: str, mk: str, close, bars: list, splits: list) -> tuple:
+    """analyze(), and the second look where it can change the answer."""
+    got = analyze(bars, splits, mk)
+    if got[0] == "short":
+        return got
+    odd = got[0] != "ok" or "odd" in (got[3] or {}).get("fl", ())
+    if mk == "TW":
+        more = tw_splits(web, sym, splits, odd)
+        return analyze(bars, more, mk) if more != splits else got
+    if odd or got[3] or got[1] >= 5 or (mk == "KR" and (
+            splits or any(z[1] < .62 * a[1] for a, z in zip(bars, bars[1:])))):
+        return second_look(got, splits, naver_bars(
+            web, sym, mk, bars[0][0], close), mk)
+    return got
+
+
 _last_pub = 0.0
 
 
@@ -388,25 +692,28 @@ def publish_if_due(first: float = PUBLISH_SEC) -> None:
     _last_pub = time.time() + 20 * (time.time() - t0)
 
 
-def update_prices(http, since: float, early: bool) -> None:
-    """`early` = US and KR only; the second call takes the rest."""
+def update_index(http) -> None:
     for ix in (m["index"] for m in MARKETS.values()):
         got = _get_chart(http, ix)
         if got and got[0]:
             with conn() as c:
                 c.execute("INSERT OR REPLACE INTO px VALUES (?,?,?,?,0,0,'',?)",
                           (ix, time.time(), "index", ix, pack(got[0])))
+
+
+def update_prices(http, web, since: float, markets) -> None:
+    """Every stock of `markets` not read since `since`."""
     with conn() as c:
         todo = c.execute(
             "SELECT u.sym, u.mk, u.close, p.yahoo FROM uni u"
             " LEFT JOIN px p ON p.sym=u.sym"
             " WHERE u.live=1 AND (p.at IS NULL OR p.at < ?)"
-            f" AND (u.mk {'' if early else 'NOT'} IN ('US','KR'))"
+            f" AND u.mk IN ({','.join('?' * len(markets))})"
             # The biggest of every market in turn (caps are in local
             # currency, so no direct compare).
             " ORDER BY ROW_NUMBER() OVER"
             " (PARTITION BY u.mk ORDER BY u.cap IS NULL, u.cap DESC), u.mk",
-            (since,)).fetchall()
+            (since, *markets)).fetchall()
     log.info("prices: %d to fetch", len(todo))
     for i, r in enumerate(todo, 1):
         status, yahoo, bars, splits = fetch_one(
@@ -414,9 +721,10 @@ def update_prices(http, since: float, early: bool) -> None:
         best = cur = 0.0
         ep, blob = None, None
         if status == "ok":
-            status, best, cur, ep = analyze(bars, splits, r["mk"])
+            status, best, cur, ep, bars = look(
+                web, r["sym"], r["mk"], r["close"], bars, splits)
             if ep:
-                blob = pack(_despike(bars))
+                blob = pack(bars)
         with conn() as c:
             c.execute("INSERT OR REPLACE INTO px VALUES (?,?,?,?,?,?,?,?)",
                       (r["sym"], time.time(), status, yahoo, best, cur,
@@ -516,32 +824,87 @@ def parse_dart(rows: list[dict], year: int) -> dict:
     return {k: [x and x[0] for x in v] for k, v in got.items()}
 
 
+_DART = "https://opendart.fss.or.kr/api"
+
+
+def _dart_codes(http, key: str, ours: set) -> dict[str, str]:
+    """{DART's company number: stock code}."""
+    import xml.etree.ElementTree as ET
+    r = http.get(f"{_DART}/corpCode.xml", params={"crtfc_key": key}, timeout=60)
+    r.raise_for_status()
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        root = ET.fromstring(z.read("CORPCODE.xml"))
+    return {x.findtext("corp_code").strip(): x.findtext("stock_code").strip()
+            for x in root.findall("list")
+            if (x.findtext("stock_code") or "").strip() in ours}
+
+
+_ACTS = ("감자", "회사합병", "유무상증자", "무상증자", "유상증자")
+
+
+def update_kr_acts(http) -> None:
+    """Capital filings of the KR tenbaggers (주요사항보고서), so a reader sees
+    a merger or capital cut that fell inside the rise."""
+    key = os.getenv("DART_API_KEY", "").strip()
+    with conn() as c:
+        ours = {r["sym"] for r in c.execute(
+            "SELECT p.sym FROM px p JOIN uni u ON u.sym=p.sym"
+            " LEFT JOIN finat f ON f.sym=p.sym || '#act'"
+            " WHERE u.mk='KR' AND u.live=1 AND p.ep != ''"
+            " AND COALESCE(f.at, 0) < ?", (time.time() - 25 * 86400,))}
+    if not key or not ours:
+        return
+    since = (date.today() - timedelta(days=3700)).strftime("%Y%m%d")
+    for corp, sym in _dart_codes(http, key, ours).items():
+        rows, page = [], 1
+        while page <= 5:
+            time.sleep(0.5)
+            r = http.get(f"{_DART}/list.json", timeout=60, params={
+                "crtfc_key": key, "corp_code": corp, "bgn_de": since,
+                "end_de": date.today().strftime("%Y%m%d"), "pblntf_ty": "B",
+                "page_no": str(page), "page_count": "100"})
+            r.raise_for_status()
+            j = r.json()
+            if j.get("status") == "013":        # nothing filed
+                break
+            if j.get("status") != "000":
+                raise Stop(f"DART {j.get('status')}")
+            rows += j.get("list") or []
+            if page >= int(j.get("total_page") or 1):
+                break
+            page += 1
+        got = set()
+        for x in rows:
+            t, d = str(x.get("report_nm") or ""), str(x.get("rcept_dt") or "")
+            what = next((w for w in _ACTS if f"{w}결정" in t), None)
+            # [기재정정] repeats the filing it corrects
+            if what and len(d) == 8 and not t.startswith("["):
+                got.add((sym, f"{d[:4]}-{d[4:6]}-{d[6:]}", what))
+        with conn() as c:
+            c.execute("DELETE FROM act WHERE sym=?", (sym,))
+            c.executemany("INSERT OR IGNORE INTO act VALUES (?,?,?)", got)
+        _read_now(f"{sym}#act")
+
+
 def update_kr_fin(http) -> None:
     key = os.getenv("DART_API_KEY", "").strip()
     if not key:
         log.warning("DART_API_KEY missing: no KR financials")
         return
-    base = "https://opendart.fss.or.kr/api"
     with conn() as c:
         ours = {r["sym"] for r in c.execute(
             "SELECT p.sym FROM px p JOIN uni u ON u.sym=p.sym"
             " WHERE u.mk='KR' AND p.ep != ''")}
     if not ours:
         return
-    import xml.etree.ElementTree as ET
-    r = http.get(f"{base}/corpCode.xml", params={"crtfc_key": key}, timeout=60)
-    r.raise_for_status()
-    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
-        root = ET.fromstring(z.read("CORPCODE.xml"))
-    codes = [x.findtext("corp_code").strip() for x in root.findall("list")
-             if (x.findtext("stock_code") or "").strip() in ours]
+    codes = list(_dart_codes(http, key, ours))
     this = date.today().year
     merged: dict = {}
     for y in range(this - 1, max(2015, this - 11) - 1, -1):
         rows = []
         for i in range(0, len(codes), 100):
             time.sleep(0.5)
-            r = http.get(f"{base}/fnlttMultiAcnt.json", timeout=60, params={
+            r = http.get(f"{_DART}/fnlttMultiAcnt.json", timeout=60, params={
                 "crtfc_key": key, "corp_code": ",".join(codes[i:i + 100]),
                 "bsns_year": str(y), "reprt_code": "11011"})
             r.raise_for_status()
@@ -977,6 +1340,10 @@ def ep_key(row) -> str:
     return f"{row['lo'][:7]}>{row['ach'][:7]}"
 
 
+# why a 10x stock is left out ("reverse" = read before _PX_VER 2)
+_OUT = ("reverse", "jump", "split", "merge", "src")
+
+
 def build() -> dict:
     from ..store.kg import _canon_key
     said = _mentions()
@@ -989,11 +1356,15 @@ def build() -> dict:
         for r in c.execute("SELECT f.* FROM fin f JOIN px p ON p.sym=f.sym"
                            " WHERE p.ep != ''"):
             fin.setdefault(r["sym"], {})[r["year"]] = (r["rev"], r["ni"])
+        acts: dict[str, list] = {}
+        for r in c.execute("SELECT * FROM act ORDER BY day"):
+            acts.setdefault(r["sym"], []).append((r["day"], r["what"]))
     index = {mk: next((unpack(r["bars"]) for r in px if r["sym"] == ix), [])
              for mk, ix in ((m, v["index"]) for m, v in MARKETS.items())}
     rows, near, out_rows, base = [], [], [], {}
     count = {mk: {"list": sum(u["mk"] == mk for u in uni.values()),
                   "seen": 0, "ok": 0, "short": 0, "reverse": 0, "jump": 0,
+                  "split": 0, "merge": 0, "src": 0,
                   "none": 0, "mismatch": 0} for mk in MARKETS}
     for p in px:
         u = uni.get(p["sym"])
@@ -1004,7 +1375,7 @@ def build() -> dict:
         count[mk][p["status"]] += 1
         brief = {"s": p["sym"], "mk": mk, "nm": u["name"], "ind": u["industry"],
                  "x": round(p["best"] or 0, 1), "now": round(p["cur"] or 0, 1)}
-        if p["status"] in ("reverse", "jump") and (p["best"] or 0) >= X:
+        if p["status"] in _OUT and (p["best"] or 0) >= X:
             out_rows.append({**brief, "why": p["status"]})
         if p["status"] != "ok":
             continue
@@ -1029,7 +1400,10 @@ def build() -> dict:
         row |= {"s": p["sym"], "y": p["yahoo"], "mk": mk, "nm": u["name"],
                 "sec": u["sector"], "ind": u["industry"], "cap": cap,
                 "cap0": cap / row["now"] if cap and row["now"] else None,
-                "thin": int(ep["thin"]), "n": ep["n"],
+                "thin": int(ep["thin"]), "n": ep["n"], "fl": ep.get("fl") or [],
+                "acts": [f"{day[:7]} {what}" for day, what in
+                         acts.get(p["sym"], ())
+                         if row["lo"] <= day <= row["pk"]],
                 "kb": said.get(_canon_key(u["name"]), 0)}
         s = story.get(p["sym"])
         if s and s["text"] and s["key"] == ep_key(row):
@@ -1040,7 +1414,9 @@ def build() -> dict:
     rows.sort(key=lambda r: -r["x"])
     near.sort(key=lambda r: -r["now"])
     out_rows.sort(key=lambda r: -r["x"])
-    return {"at": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+    mark = float(st.get(f"px_since_{_PX_VER}") or 0)
+    redo = sum(p["sym"] in uni and p["at"] < mark for p in px)
+    return {"redo": redo, "at": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
             "done": st.get("done_at", ""), "err": st.get("err", ""),
             "count": count, "base": base, "rows": rows, 
             "near": [r for mk in MARKETS
@@ -1070,7 +1446,8 @@ def due() -> bool:
     was added since."""
     st = get_state()
     return (float(st.get("done") or 0) < last_sunday().timestamp()
-            or st.get("listed") != _LISTED or st.get("finver") != _FIN_VER)
+            or st.get("listed") != _LISTED or st.get("finver") != _FIN_VER
+            or st.get("pxver") != _PX_VER)
 
 
 def _round_prices(yh, web, figs) -> None:
@@ -1093,15 +1470,29 @@ def _round_prices(yh, web, figs) -> None:
         log.info("list: %d stocks", n)
         set_state(listed=_LISTED, bad=",".join(bad))
     figs.start("SEC", "중국 동방재부")      # need only the list
-    update_prices(yh, since, early=True)
-    figs.start("DART")
-    update_prices(yh, since, early=False)
+    # Prices read under older rules are read again, after the new ones.
+    mark = f"px_since_{_PX_VER}"
+    if not st.get(mark):
+        set_state(**{mark: time.time()})
+    again = max(since, float(get_state()[mark]))
+    with conn() as c:
+        redo = c.execute("SELECT 1 FROM px WHERE status != 'index' AND at >= ?"
+                         " AND at < ? LIMIT 1", (since, again)).fetchone()
+    update_index(yh)
+    early, late = ("US", "KR"), tuple(m for m in MARKETS if m not in ("US", "KR"))
+    update_prices(yh, web, since, early)
+    figs.start("DART", "DART 공시")
+    update_prices(yh, web, since, late)
+    if redo:
+        update_prices(yh, web, again, tuple(MARKETS))
+        figs.again("DART", "DART 공시")      # new tenbaggers among them
 
 
 class _Figures:
     """Each source once per run, side by side: different hosts, all waiting
     on their own pace."""
     ALL = {"SEC": update_us_fin, "DART": update_kr_fin,
+           "DART 공시": update_kr_acts,
            "일본 EDINET": update_jp_fin, "대만 FinMind": update_tw_fin,
            "중국 동방재부": update_cn_fin, "홍콩 동방재부": update_hk_fin}
 
@@ -1113,6 +1504,11 @@ class _Figures:
             if n not in self.run:
                 self.run[n] = self.ex.submit(_figures, n, self.ALL[n],
                                              self.web)
+
+    def again(self, *names) -> None:
+        for n in names:
+            wait([self.run.pop(n)])
+        self.start(*names)
 
     def finish(self) -> list[str]:
         self.start()
@@ -1148,13 +1544,14 @@ def run() -> None:
         figs = _Figures(ex, web)
         # Prices already read this week (only a figures source is new)?
         if (float(st.get("done") or 0) < last_sunday().timestamp()
-                or st.get("listed") != _LISTED):
+                or st.get("listed") != _LISTED
+                or st.get("pxver") != _PX_VER):
             _round_prices(yh, web, figs)
         errs = figs.finish()
         errs.append(_figures("야후 보충", update_yahoo_fin, yh))
     errs += [f"{MARKETS[mk]['name']} 종목 목록"
              for mk in (get_state().get("bad") or "").split(",") if mk in MARKETS]
-    set_state(done=time.time(), finver=_FIN_VER,
+    set_state(done=time.time(), finver=_FIN_VER, pxver=_PX_VER,
               err=" · ".join(filter(None, errs)),
               done_at=datetime.now(KST).strftime("%Y-%m-%d %H:%M"))
     rep = publish()

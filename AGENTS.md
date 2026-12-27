@@ -1061,8 +1061,8 @@ TW, CN, HK added the same day — `tenbagger.MARKETS`), on their own page right 
 - `data/tenbagger/tenbagger.db` (in the backup for the `story` table) →
   `report.json` → page. The browser recomputes every number from the rows.
 - Definitions are in the module docstring AND the page's 「기준·출처·한계」
-  fold: change both. Reverse splits and impossible weekly jumps are left
-  out but listed. Delisted stocks are missing (survivorship) — the page
+  fold: change both. Impossible weekly jumps and 10x rises that hang on an
+  unconfirmed split step are left out but listed. Delisted stocks are missing (survivorship) — the page
   says so at the top; don't drop that line.
 - Reasons come from the Claude plan (₩0) in bundles of 12 every 10 min
   (`tenbagger_story`). Claude paused, off or unusable → Gemini
@@ -1071,6 +1071,14 @@ TW, CN, HK added the same day — `tenbagger.MARKETS`), on their own page right 
   backup 1h. Labelled 「클로드/Gemini 의견」 per stock because nothing checks them against articles. The same call picks 1–2 themes
   from the fixed `THEMES` list (free wording wouldn't link stocks); a
   renamed theme orphans stored rows.
+- **Splits, mergers, capital cuts** (owner 2026-12-27, every market): Yahoo
+  misses some. `look()` = apply listed-but-unapplied splits → flag steps that
+  look like a split (1/n or n, turnover flat) → second look for stocks near 10x
+  or suspicious. KR = Naver 수정주가, always believed. US/JP/CN/HK = Naver's
+  foreign chart, NOT known to be adjusted: only where the two part, the calmer
+  one is believed, and agreement never clears a flag. TW = FinMind's official
+  lists. Don't let the foreign chart win outright. A changed rule = bump
+  `_PX_VER` (all prices are re-read: only tenbaggers' bars are stored).
 - Keys: US/KR bare, the rest with Yahoo's suffix (Shenzhen and KRX codes
   collide). Adding a market = one `MARKETS` row + `symbol()` + the page's
   cap bins; the running round picks it up without refetching the others.
