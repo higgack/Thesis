@@ -1096,6 +1096,7 @@ def _topbar(token: str, current: str = "") -> str:
         f'<a href="/{token}/links/" class="nav-link">🔖 Links</a>'
         f'<a href="/{token}/alpha/" class="nav-link">🧪 Alpha</a>'
         f'<a href="/{token}/universe/" class="nav-link">🌌 Universe</a>'
+        f'<a href="/{token}/tenbagger/" class="nav-link">🔟 텐배거</a>'
         f'<a href="/{token}/commands/" class="nav-link">Commands</a>'
         '<a href="https://echodiary-eng.vercel.app/" class="nav-link" target="_blank" rel="noopener">Daily</a>'
         '<a href="https://www.teumjournal.com/" class="nav-link" target="_blank" rel="noopener">Teum</a>'
@@ -1503,7 +1504,7 @@ def _topic_filename(topic: str) -> str:
 _NAV_JS = "_nav.js"
 # Bump when _write_nav_js's script changes, so an existing _nav.js is
 # rewritten even though the topic list did not move.
-_NAV_JS_REV = "/*nav-rev:3*/"
+_NAV_JS_REV = "/*nav-rev:4*/"
 
 
 _NAV_REV_OK = False  # checked once per process; idle ticks must stay cheap
@@ -1543,6 +1544,13 @@ def _write_nav_js(target: Path, all_topics: list[str], pid: int) -> None:
         "if(!u)return;var a=document.createElement('a');a.className='nav-link';"
         "a.href=u.getAttribute('href').replace(/universe\\/$/,'alpha/');"
         "a.textContent='\\ud83e\\uddea Alpha';u.parentNode.insertBefore(a,u);})();\n"
+        # 🔟 텐배거 right after Universe, same reason (2026-12-27).
+        "(function(){if(document.querySelector('.wiki-topbar a[href$=\"/tenbagger/\"]'))"
+        "return;var u=document.querySelector('.wiki-topbar a[href$=\"/universe/\"]');"
+        "if(!u)return;var a=document.createElement('a');a.className='nav-link';"
+        "a.href=u.getAttribute('href').replace(/universe\\/$/,'tenbagger/');"
+        "a.textContent='\\ud83d\\udd1f \\ud150\\ubc30\\uac70';"
+        "u.parentNode.insertBefore(a,u.nextSibling);})();\n"
         # ⌨️ command console (console_render.py) for every wiki page,
         # without baking a tag into ~2,400 pages.
         "(function(){if(window.dashConsole)return;"

@@ -2215,13 +2215,14 @@ async def _await_interactive_idle(
 _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 <b>【1. 대시보드】</b> Auth·다크19~07·⌨️명령창 Ctrl+K
-📊 Q&amp;A(질문별 ₩·차트) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/
+📊 Q&amp;A http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/
 🕸 KG http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/kg/
 📚 Wiki http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/wiki/
 📒 학습 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/notes/
 🔖 링크 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/links/
 🧪 알파랩(/alpha) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/alpha/
 🌌 유니버스 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/universe/
+🔟 텐배거 /tenbagger
 
 <b>【2. 명령어】</b>
 
@@ -2258,7 +2259,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
   /search_patents · /search_patents_advanced · /patent_stats 상세: /patents_guide
   🕸 KG(시범): /kg_extract · /kg
 
-📚 <b>위키</b>(매시 정시·요약 1일1회): /wiki · /wiki_today · /wiki_recent · /wiki_new · /wiki_lint · /wiki_status · /wiki_cost · /wiki_run · /wiki_drain · /wiki_split · /wiki_dedup · /wiki_prune · /wiki_prune_confirm · /wiki_fix · /wiki_fix_confirm · /wiki_rename · /wiki_delete · /wiki_backfill · /wiki_pending · /wiki_failed · /wiki_off · /wiki_on · 상세: /wiki_guide
+📚 <b>위키</b>(매시·요약 1일1회): /wiki · /wiki_today · /wiki_recent · /wiki_new · /wiki_lint · /wiki_status · /wiki_cost · /wiki_run · /wiki_drain · /wiki_split · /wiki_dedup · /wiki_prune · /wiki_prune_confirm · /wiki_fix · /wiki_fix_confirm · /wiki_rename · /wiki_delete · /wiki_backfill · /wiki_pending · /wiki_failed · /wiki_off · /wiki_on · 상세: /wiki_guide
 
 📒 <b>학습 노트</b>: /notes · /notes_resync · 상세: /notes_guide
 🔖 <b>링크 보관함</b>(링크·파일·글 원본만·₩0): /links [kw] · /links_bind · 상세: /links_guide
@@ -2920,6 +2921,16 @@ KIND IR자료실(kind.krx.co.kr)은 클라우드 IP를 막아서(403) <b>집 PC<
 • 실패는 다음 날 다시, 3번 실패하면 중단(data/ir_inbox/failed/)
 • 같은 PC가 IR자료실 <b>목록</b>(회사·날짜)도 올림(처음 한 번은 2018년까지 거슬러) →
   🧪 Alpha ⑧ 「IR 이후 주가」: IR 한 종목 vs 같은 날 IR 없던 IR 기업(₩0, Stock이 매일 계산)
+
+<b>🔟 18. 텐배거 (₩0)</b>
+최근 10년 안에 저점에서 <b>10배 이상</b> 오른 미국·한국 상장 종목.
+• <b>/tenbagger</b> 시장별 개수·걸린 기간·최근 달성 5개 + 대시보드 주소
+• 대시보드 🔟 텐배거: 미국·한국 필터와 비교, 업종·산업별 비율, 상승 이유, 달성 뒤 주가,
+  <b>테마를 누르면 같은 테마 종목</b>이 나라와 상관없이 달성 순서로 이어짐,
+  전체 목록(줄을 누르면 차트), CSV 내려받기
+• 매주 일요일 10시 이후 갱신. 첫 수집은 몇 시간 걸리고 끝나면 알림 1번
+• 상승 이유 한 줄은 <b>구독 클로드의 의견</b>(기사 확인 아님). 클로드를 못 쓰면 비워 둠
+• 지금 상장된 종목만 있어 달성 뒤 성과는 실제보다 좋게 보인다
 """
 
 
@@ -16021,6 +16032,12 @@ def main():
         _alpha_tg.register(app)
     except Exception:
         log.exception("alpha-lab handler registration failed (non-fatal)")
+    # 🔟 텐배거: /tenbagger + the weekly collector process (₩0).
+    try:
+        from .analysis import tenbagger_job as _ten_job
+        _ten_job.register(app)
+    except Exception:
+        log.exception("tenbagger handler registration failed (non-fatal)")
     # 🎤 KIND IR: PDFs the owner's PC uploads → 18:00 note(IR) + RAG.
     try:
         from .ir import telegram as _ir_tg

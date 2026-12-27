@@ -60,6 +60,8 @@ _DB_FILES = [
     # Alpha: bf_done = which pre-live docs the paid KG backfill already
     # read (~₩0.5/doc × 45k to redo) + the folded signal tables.
     "alpha/signals.db",
+    # 🔟 텐배거: prices are refetchable, the Claude-written reasons are not.
+    "tenbagger/tenbagger.db",
 ]
 # Single non-JSON files under DATA_DIR. ir_events.csv holds first_seen —
 # the day WE learned of each IR (point-in-time); a refetch can't restore it.

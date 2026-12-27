@@ -759,7 +759,8 @@ def _page(token: str) -> str:
         f"<a class='nav' href='/{t}/{p}'>{label}</a>" for p, label in (
             ("", "🧠 Archive"), ("kg/", "🕸 KG"), ("wiki/", "📚 Wiki"),
             ("notes/", "📒 Note"), ("links/", "🔖 Links"),
-            ("universe/", "🌌 Universe"), ("commands/", "📋 Commands")))
+            ("universe/", "🌌 Universe"), ("tenbagger/", "🔟 텐배거"),
+            ("commands/", "📋 Commands")))
 
     # 신규 = first seen inside the 35-day sparkline window.
     new_cut = (S._date.fromisoformat(today)

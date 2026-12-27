@@ -1049,6 +1049,31 @@ AlphaLab (github.com/morganstanley/MSML `projects/alpha-lab`); the owner's
   "판정 불가" (no result), `cancelled` excluded from the count · the
   playbook is the runner's per-run verdict summary, not strategist lessons.
 
+## 🔟 텐배거 (`src/analysis/tenbagger*.py`, `src/dashboard/tenbagger_render.py`, 2026-12-27)
+
+Owner request: US + KR stocks that rose 10x inside the last 10 years, on
+their own page right after 🌌 Universe in every nav.
+- **The collector is a separate process** (`python -m src.analysis.tenbagger`,
+  started by the bot's hourly `tenbagger_collect` job when `due()`: weekly,
+  after Sunday 10:00 KST). ~8,000 Yahoo calls at 1/s, so a round takes
+  hours; it is resumable per symbol. Don't move it into the bot (GIL) and
+  don't await it in the job (PTB waits for jobs on stop → slow deploys).
+- `data/tenbagger/tenbagger.db` (in the backup for the `story` table) →
+  `report.json` → page. The browser recomputes every number from the rows.
+- Definitions are in the module docstring AND the page's 「기준·출처·한계」
+  fold: change both. Reverse splits and impossible weekly jumps are left
+  out but listed. Delisted stocks are missing (survivorship) — the page
+  says so at the top; don't drop that line.
+- **₩0**: reasons come from the Claude plan in bundles of 12 every 10 min
+  (`tenbagger_story`), no Gemini fallback, labelled 「클로드 의견」 because
+  nothing checks them against articles. The same call picks 1–2 themes
+  from the fixed `THEMES` list (free wording wouldn't link stocks); a
+  renamed theme orphans stored rows.
+- httpx INFO is silenced in the child: the DART key is in the URL. The SEC
+  User-Agent uses a generic contact, never the owner's address.
+- Same sources as the Stock repo (TradingView scanner taxonomy, Yahoo, SEC,
+  DART) but its files are not read: they live outside this container.
+
 ## 🎤 KIND IR → 노트「IR」+ RAG (`src/ir/`, 2026-12-20)
 
 Owner request: every KIND IR자료실 PDF, from 2026-12-21, learned daily
