@@ -12,8 +12,9 @@ this IP) and resumable: every symbol is saved as it arrives. No LLM here.
 Sources: TradingView scanner (list, sector/industry, same taxonomy for all
 markets; same request the Stock repo uses) · Yahoo weekly bars + splits ·
 SEC XBRL frames (US yearly revenue/profit) · OpenDART fnlttMultiAcnt (KR) ·
-Yahoo yearly figures (the rest; only the last ~4 years, so old rises there
-have no driver).
+EDINET annual reports (JP, needs EDINET_API_KEY) · FinMind (TW) · Eastmoney
+(CN, HK). Yahoo yearly figures (~4 years) only fill what those lack. Request
+shapes come from the Stock repo (EDINET, FinMind) and AkShare (Eastmoney).
 
 Definitions (shown on the page — change both together):
 - weekly closes, split-adjusted, no dividends. Low = the lowest close so
@@ -40,6 +41,7 @@ import time
 import zipfile
 import zlib
 from bisect import bisect_right
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
@@ -54,7 +56,7 @@ REPORT = DIR / "report.json"
 KST = timezone(timedelta(hours=9))
 X = 10.0
 PAUSE = float(os.getenv("TENBAGGER_PAUSE_SEC", "1.0"))
-PUBLISH_EVERY = 1000
+PUBLISH_SEC = 300      # the page fills up while a round is running
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 # SEC wants a contact in the UA; a generic one, never the owner's address.
@@ -81,6 +83,8 @@ MARKETS = {
                index="^HSI", week=6.0, thin=8e6, rev=8e6),
 }
 _LISTED = ",".join(MARKETS)     # state value once these lists were read
+_FIN_VER = "2"     # bump when a source of yearly figures is added: the next
+#                    start then redoes the figures only, not the prices
 
 
 class Stop(Exception):
@@ -106,6 +110,13 @@ def conn():
             "CREATE TABLE IF NOT EXISTS story (sym TEXT PRIMARY KEY,"
             " key TEXT, cat TEXT, text TEXT, model TEXT, tries INTEGER,"
             " themes TEXT);"
+            # EDINET has no search by company: every day's filing list is
+            # read once and its annual reports are remembered here.
+            "CREATE TABLE IF NOT EXISTS eday (day TEXT PRIMARY KEY);"
+            "CREATE TABLE IF NOT EXISTS edoc (doc TEXT PRIMARY KEY,"
+            " sym TEXT, fy_end TEXT, read INTEGER DEFAULT 0);"
+            # when a company's figures were last read (FinMind, Eastmoney)
+            "CREATE TABLE IF NOT EXISTS finat (sym TEXT PRIMARY KEY, at REAL);"
             "CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT);")
         yield c
         c.commit()
@@ -363,7 +374,22 @@ def fetch_one(http, sym: str, mk: str, close, known: str | None):
     return status, "", [], []
 
 
-def update_prices(http, since: float) -> None:
+_last_pub = 0.0
+
+
+def publish_if_due(first: float = PUBLISH_SEC) -> None:
+    """Every 5 minutes, or less often when building takes long (≤ ~5% of
+    this process's time)."""
+    global _last_pub
+    if time.time() - _last_pub < first:
+        return
+    t0 = time.time()
+    publish()
+    _last_pub = time.time() + 20 * (time.time() - t0)
+
+
+def update_prices(http, since: float, early: bool) -> None:
+    """`early` = US and KR only; the second call takes the rest."""
     for ix in (m["index"] for m in MARKETS.values()):
         got = _get_chart(http, ix)
         if got and got[0]:
@@ -375,9 +401,10 @@ def update_prices(http, since: float) -> None:
             "SELECT u.sym, u.mk, u.close, p.yahoo FROM uni u"
             " LEFT JOIN px p ON p.sym=u.sym"
             " WHERE u.live=1 AND (p.at IS NULL OR p.at < ?)"
-            # US and KR first; within each group the biggest of every market
-            # in turn (caps are in local currency, so no direct compare).
-            " ORDER BY u.mk NOT IN ('US','KR'), ROW_NUMBER() OVER"
+            f" AND (u.mk {'' if early else 'NOT'} IN ('US','KR'))"
+            # The biggest of every market in turn (caps are in local
+            # currency, so no direct compare).
+            " ORDER BY ROW_NUMBER() OVER"
             " (PARTITION BY u.mk ORDER BY u.cap IS NULL, u.cap DESC), u.mk",
             (since,)).fetchall()
     log.info("prices: %d to fetch", len(todo))
@@ -394,8 +421,8 @@ def update_prices(http, since: float) -> None:
             c.execute("INSERT OR REPLACE INTO px VALUES (?,?,?,?,?,?,?,?)",
                       (r["sym"], time.time(), status, yahoo, best, cur,
                        json.dumps(ep) if ep else "", blob))
-        if i % PUBLISH_EVERY == 0:
-            publish()
+        publish_if_due()
+        if i % 1000 == 0:
             log.info("prices: %d/%d", i, len(todo))
 
 
@@ -406,12 +433,14 @@ _REV_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax",
 _NI_TAGS = ("NetIncomeLoss", "ProfitLoss")
 
 
-def _put_fin(rows: dict) -> None:
-    """{(sym, year): [rev, ni]} — a None never erases a stored value."""
+def _put_fin(rows: dict, fill: bool = False) -> None:
+    """{(sym, year): [rev, ni]} — a None never erases a stored value.
+    `fill` = only where nothing is stored yet."""
+    a, b = ("", "excluded.") if fill else ("excluded.", "")
     with conn() as c:
         c.executemany(
             "INSERT INTO fin VALUES (?,?,?,?) ON CONFLICT(sym, year) DO UPDATE"
-            " SET rev=COALESCE(excluded.rev, rev), ni=COALESCE(excluded.ni, ni)",
+            f" SET rev=COALESCE({a}rev, {b}rev), ni=COALESCE({a}ni, {b}ni)",
             [(s, y, v[0], v[1]) for (s, y), v in rows.items()])
 
 
@@ -532,9 +561,261 @@ def update_kr_fin(http) -> None:
     _put_fin(merged)
 
 
+def _fy(end: str) -> int:
+    """The year most of a fiscal year falls in (ending March 2024 = 2023)."""
+    return (date.fromisoformat(end[:10]) - timedelta(days=183)).year
+
+
+def _targets(mk: str, stale_days: int = 80) -> list[tuple[str, str]]:
+    """(sym, currency it reports in) of a market's tenbaggers whose figures
+    were not read in the last `stale_days`."""
+    with conn() as c:
+        return [(r["sym"], r["fund_cur"] or MARKETS[mk]["cur"])
+                for r in c.execute(
+                    "SELECT u.sym, u.fund_cur FROM px p JOIN uni u"
+                    " ON u.sym=p.sym LEFT JOIN finat f ON f.sym=p.sym"
+                    " WHERE u.mk=? AND u.live=1 AND p.ep != ''"
+                    " AND COALESCE(f.at, 0) < ?",
+                    (mk, time.time() - stale_days * 86400))]
+
+
+def _read_now(sym: str) -> None:
+    with conn() as c:
+        c.execute("INSERT OR REPLACE INTO finat VALUES (?,?)",
+                  (sym, time.time()))
+
+
+# Taiwan: FinMind. Free without a key at ~300 calls an hour per IP, and the
+# Stock bots use the same IP, so this takes about half of it.
+_FINMIND_PAUSE = 24.0
+
+
+def parse_finmind(rows: list[dict]) -> dict[int, list]:
+    """Single quarters → years. A year needs all four quarters. Profit = the
+    parent's share when given (all four), else the whole after-tax profit."""
+    q: dict[int, dict] = {}
+    for r in rows:
+        slot = {"Revenue": 0, "EquityAttributableToOwnersOfParent": 1,
+                "IncomeAfterTaxes": 2}.get(r.get("type"))
+        if slot is None or not isinstance(r.get("value"), (int, float)):
+            continue
+        d = str(r["date"])
+        q.setdefault(int(d[:4]), {}).setdefault(slot, {})[d[5:7]] = r["value"]
+    out = {}
+    for y, s in q.items():
+        v = [float(sum(s[k].values())) if len(s.get(k) or {}) == 4 else None
+             for k in (0, 1, 2)]
+        if v != [None, None, None]:
+            out[y] = [v[0], v[2] if v[1] is None else v[1]]
+    return out
+
+
+def update_tw_fin(http) -> None:
+    for sym, _cur in _targets("TW"):
+        time.sleep(_FINMIND_PAUSE)
+        r = http.get("https://api.finmindtrade.com/api/v4/data", timeout=60,
+                     params={"dataset": "TaiwanStockFinancialStatements",
+                             "data_id": sym.split(".")[0],
+                             "start_date": f"{date.today().year - 11}-01-01"})
+        if r.status_code == 402:
+            raise Stop("시간당 한도")     # the rest: next round, or Yahoo
+        r.raise_for_status()
+        _put_fin({(sym, y): v for y, v
+                  in parse_finmind(r.json().get("data") or []).items()})
+        _read_now(sym)
+
+
+# China and Hong Kong: Eastmoney, as AkShare asks it (stock_yjbb_em,
+# stock_financial_hk_analysis_indicator_em).
+def _num(v) -> float | None:
+    try:
+        return None if v is None else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _eastmoney(http, host: str, params: dict) -> dict:
+    time.sleep(0.8)
+    r = http.get(host, params=params, timeout=60,
+                 headers={"User-Agent": _UA,
+                          "Referer": "https://data.eastmoney.com/"})
+    r.raise_for_status()
+    return r.json().get("result") or {}
+
+
+def update_cn_fin(http) -> None:
+    """Every A-share's year in one report, ~10 pages a year."""
+    with conn() as c:
+        ours = {r["sym"].split(".")[0]: r["sym"] for r in c.execute(
+            "SELECT sym FROM uni WHERE mk='CN' AND live=1")}
+    if not ours:
+        return
+    st, this = get_state(), date.today().year
+    for y in range(this - 11, this):
+        age = time.time() - float(st.get(f"em_{y}") or 0)
+        if age < (6 if y >= this - 2 else 90) * 86400:
+            continue
+        rows, page, pages = {}, 1, 1
+        while page <= min(pages, 60):
+            res = _eastmoney(
+                http, "https://datacenter-web.eastmoney.com/api/data/v1/get",
+                {"sortColumns": "UPDATE_DATE,SECURITY_CODE",
+                 "sortTypes": "-1,-1", "pageSize": "500",
+                 "pageNumber": str(page), "reportName": "RPT_LICO_FN_CPD",
+                 "columns": "ALL", "filter": f"(REPORTDATE='{y}-12-31')"})
+            pages = int(res.get("pages") or 0)
+            for x in res.get("data") or []:
+                sym = ours.get(str(x.get("SECURITY_CODE")))
+                if sym:       # newest update first: the first row stays
+                    rows.setdefault((sym, y),
+                                    [_num(x.get("TOTAL_OPERATE_INCOME")),
+                                     _num(x.get("PARENT_NETPROFIT"))])
+            page += 1
+        _put_fin(rows)
+        if rows:
+            set_state(**{f"em_{y}": time.time()})
+
+
+def update_hk_fin(http) -> None:
+    miss = 0
+    for sym, _cur in _targets("HK"):
+        code = sym.split(".")[0].zfill(5)
+        res = _eastmoney(
+            http, "https://datacenter.eastmoney.com/securities/api/data/v1/get",
+            {"reportName": "RPT_HKF10_FN_MAININDICATOR",
+             "columns": "HKF10_FN_MAININDICATOR", "quoteColumns": "",
+             "pageNumber": "1", "pageSize": "12", "sortTypes": "-1",
+             "sortColumns": "STD_REPORT_DATE", "source": "F10",
+             "client": "PC",
+             "filter": f'(SECUCODE="{code}.HK")(DATE_TYPE_CODE="001")'})
+        rows = {}
+        for x in res.get("data") or []:
+            end = str(x.get("REPORT_DATE") or x.get("STD_REPORT_DATE") or "")
+            if len(end) >= 10:
+                rows.setdefault((sym, _fy(end)),
+                                [_num(x.get("OPERATE_INCOME")),
+                                 _num(x.get("HOLDER_PROFIT"))])
+        miss = 0 if rows else miss + 1
+        if miss >= 15:
+            raise Stop("연속 15곳 자료 없음")
+        if rows:
+            _put_fin(rows)
+            _read_now(sym)
+
+
+# Japan: EDINET. An annual report (type 120) carries five years, so this
+# year's report plus the one five years older cover ten.
+_EDINET = "https://api.edinet-fsa.go.jp/api/v2"
+# Element names from Stock's bot/edinet_xbrl.py (first = preferred). Don't
+# guess more: ordinary income was once taken for revenue there.
+_JP_TAGS = (
+    ("RevenueIFRS", "RevenuesIFRS", "NetSales"),
+    ("ProfitLossAttributableToOwnersOfParentIFRS",
+     "ProfitLossAttributableToOwnersOfParent", "NetIncomeLoss"))
+
+
+def parse_edinet_csv(raw: bytes, fy_end: str) -> dict[int, list]:
+    """The 5-year summary of one report (UTF-16, tab separated, quoted).
+    Consolidated and stand-alone figures are never mixed."""
+    text = raw.decode("utf-16")
+    want = {f"jpcrp_cor:{t}SummaryOfBusinessResults": (slot, i)
+            for slot, tags in enumerate(_JP_TAGS) for i, t in enumerate(tags)}
+    rows = [r for r in csv.DictReader(io.StringIO(text), delimiter="\t")
+            if r.get("要素ID") in want]
+    solo = lambda r: (r.get("連結・個別") == "個別"  # noqa: E731
+                      or "NonConsolidated" in (r.get("コンテキストID") or ""))
+    use_solo = all(solo(r) for r in rows)
+    best: dict = {}
+    for r in rows:
+        head = (r.get("コンテキストID") or "").split("_")[0]
+        back = (0 if head == "CurrentYearDuration" else
+                int(head[5]) if head[:5] == "Prior" and head[5:6].isdigit()
+                and head[6:] == "YearDuration" else None)
+        v = _won((r.get("値") or "").replace("△", "-").replace("▲", "-"))
+        if back is None or v is None or solo(r) != use_solo:
+            continue
+        slot, rank = want[r["要素ID"]]
+        k = (_fy(fy_end) - back, slot)
+        if k not in best or rank < best[k][0]:
+            best[k] = (rank, v)
+    out: dict[int, list] = {}
+    for (y, slot), (_r, v) in best.items():
+        out.setdefault(y, [None, None])[slot] = v
+    return out
+
+
+def update_jp_fin(http) -> None:
+    key = os.getenv("EDINET_API_KEY", "").strip()
+    with conn() as c:
+        ours = {r["sym"].split(".")[0]: r["sym"] for r in c.execute(
+            "SELECT p.sym FROM px p JOIN uni u ON u.sym=p.sym"
+            " WHERE u.mk='JP' AND u.live=1 AND p.ep != ''")}
+        seen = {r["day"] for r in c.execute("SELECT day FROM eday")}
+    if not ours:
+        return
+    if not key:
+        raise Stop("EDINET_API_KEY 없음")
+    today = date.today()
+    days = [today - timedelta(days=b + n) for b in (0, 5 * 365 + 1)
+            for n in range(1, 400)]
+    miss = 0
+    for d in days:
+        if d.weekday() > 4 or d.isoformat() in seen:
+            continue
+        time.sleep(0.6)
+        try:
+            r = http.get(f"{_EDINET}/documents.json", timeout=60, params={
+                "date": d.isoformat(), "type": "2", "Subscription-Key": key})
+            r.raise_for_status()
+            j = r.json()
+            n = int(j["metadata"]["resultset"]["count"])
+            docs = j.get("results") or []
+            if len(docs) < n:
+                raise ValueError("cut short")
+            miss = 0
+        except Exception as e:
+            miss += 1
+            if miss >= 5:
+                raise Stop(f"filing list {type(e).__name__}") from None
+            continue            # not marked as read: asked again next time
+        with conn() as c:
+            c.executemany(
+                "INSERT OR IGNORE INTO edoc (doc, sym, fy_end)"
+                " VALUES (?,?,?)",
+                [(x["docID"], f"{str(x['secCode'])[:4]}.T", x["periodEnd"])
+                 for x in docs if x.get("docTypeCode") == "120"
+                 and x.get("secCode") and x.get("periodEnd")])
+            c.execute("INSERT OR REPLACE INTO eday VALUES (?)",
+                      (d.isoformat(),))
+    with conn() as c:
+        todo = [r for r in c.execute(
+            "SELECT doc, sym, fy_end FROM edoc WHERE read=0 ORDER BY fy_end")
+            if r["sym"].split(".")[0] in ours]
+    miss = 0
+    for r in todo:              # oldest first: a newer report's figure wins
+        time.sleep(0.6)
+        try:
+            f = http.get(f"{_EDINET}/documents/{r['doc']}", timeout=90,
+                         params={"type": "5", "Subscription-Key": key})
+            f.raise_for_status()
+            got: dict[int, list] = {}
+            with zipfile.ZipFile(io.BytesIO(f.content)) as z:
+                for n in z.namelist():
+                    if n.lower().endswith(".csv") and "jpcrp" in n:
+                        got |= parse_edinet_csv(z.read(n), r["fy_end"])
+            miss = 0
+        except Exception as e:
+            miss += 1
+            if miss >= 10:
+                raise Stop(f"reports {type(e).__name__}") from None
+            continue
+        _put_fin({(r["sym"], y): v for y, v in got.items()})
+        with conn() as c:
+            c.execute("UPDATE edoc SET read=1 WHERE doc=?", (r["doc"],))
+
+
 def parse_yearly(j: dict, cur: str) -> dict[int, list]:
-    """Yahoo's yearly series → {year: [rev, ni]}. The year is the one most of
-    the fiscal year falls in (a year ending March 2024 = 2023)."""
+    """Yahoo's yearly series → {year: [rev, ni]}."""
     out: dict[int, list] = {}
     for r in (j.get("timeseries") or {}).get("result") or []:
         for slot, k in enumerate(("annualTotalRevenue", "annualNetIncome")):
@@ -542,21 +823,21 @@ def parse_yearly(j: dict, cur: str) -> dict[int, list]:
                 v = ((x or {}).get("reportedValue") or {}).get("raw")
                 if v is None or x.get("currencyCode") != cur:
                     continue
-                y = (date.fromisoformat(x["asOfDate"])
-                     - timedelta(days=183)).year
-                out.setdefault(y, [None, None])[slot] = float(v)
+                out.setdefault(_fy(x["asOfDate"]), [None, None])[slot] = float(v)
     return out
 
 
-def update_asia_fin(http) -> None:
-    """JP/TW/CN/HK tenbaggers only, and only those without last year yet."""
+def update_yahoo_fin(http) -> None:
+    """The gaps the official sources left (no key, quota, unknown company):
+    JP/TW/CN/HK tenbaggers without last year's figures."""
     this = date.today().year
     with conn() as c:
         todo = c.execute(
-            "SELECT p.sym, p.yahoo, u.mk FROM px p JOIN uni u ON u.sym=p.sym"
+            "SELECT p.sym, p.yahoo, u.mk, u.fund_cur FROM px p"
+            " JOIN uni u ON u.sym=p.sym"
             " WHERE u.mk NOT IN ('US','KR') AND u.live=1 AND p.ep != ''"
             " AND NOT EXISTS (SELECT 1 FROM fin f WHERE f.sym=p.sym"
-            " AND f.year >= ?)", (this - 1,)).fetchall()
+            " AND f.year >= ? AND f.rev IS NOT NULL)", (this - 1,)).fetchall()
     from urllib.parse import quote
     miss = 0
     for r in todo:
@@ -570,14 +851,15 @@ def update_asia_fin(http) -> None:
                 headers={"User-Agent": _UA}, timeout=30)
             if f.status_code != 200:
                 raise Stop(f"HTTP {f.status_code}")
-            got = parse_yearly(f.json(), MARKETS[r["mk"]]["cur"])
+            got = parse_yearly(f.json(),
+                               r["fund_cur"] or MARKETS[r["mk"]]["cur"])
             miss = 0
         except Exception as e:
             miss += 1
             if miss >= 10:           # refused, not a few odd symbols
-                raise Stop(f"yearly figures: {e}") from None
+                raise Stop(f"yearly figures: {type(e).__name__}") from None
             continue
-        _put_fin({(r["sym"], y): v for y, v in got.items()})
+        _put_fin({(r["sym"], y): v for y, v in got.items()}, fill=True)
 
 
 # ── what drove it, in numbers ───────────────────────────────────────────────
@@ -735,8 +1017,13 @@ def build() -> dict:
         ep, bars = json.loads(p["ep"]), unpack(p["bars"])
         row = episode_row(bars, ep, index[mk])
         lo_d, ach_d = (date.fromisoformat(row[k]) for k in ("lo", "ach"))
-        ttm = ((u["rev_ttm"], u["ni_ttm"])
-               if u["fund_cur"] == MARKETS[mk]["cur"] and u["rev_ttm"] else None)
+        # A company reporting in another currency (HK names in CNY, US-listed
+        # ADRs) has yearly figures only where the source keeps that currency.
+        cur = u["fund_cur"] or MARKETS[mk]["cur"]
+        ttm = ((u["rev_ttm"], u["ni_ttm"]) if u["rev_ttm"] and u["fund_cur"]
+               and (mk == "HK" or cur == MARKETS[mk]["cur"]) else None)
+        if mk == "HK" and cur != "HKD":
+            row["fc"] = cur
         row |= driver(mk, fin.get(p["sym"], {}), lo_d, ach_d, row["ax"], ttm)
         cap = u["cap"]
         row |= {"s": p["sym"], "y": p["yahoo"], "mk": mk, "nm": u["name"],
@@ -783,12 +1070,12 @@ def due() -> bool:
     was added since."""
     st = get_state()
     return (float(st.get("done") or 0) < last_sunday().timestamp()
-            or st.get("listed") != _LISTED)
+            or st.get("listed") != _LISTED or st.get("finver") != _FIN_VER)
 
 
-def run() -> None:
-    from curl_cffi import requests as cffi
-    import httpx
+def _round_prices(yh, web, figs) -> None:
+    """Prices, with the figures that can already be read started on the way,
+    so US and KR rows are complete hours before the round ends."""
     st = get_state()
     # A round keeps its start time until it finishes, so a restart goes on
     # from the first symbol not read since then.
@@ -799,29 +1086,76 @@ def run() -> None:
         since = time.time()
         set_state(round=since, listed=0)
         st = get_state()
-    errs = []
-    yh = cffi.Session(impersonate="chrome")
-    with httpx.Client(follow_redirects=True) as web:
-        # Also re-read when a market was added mid-round: what is already
-        # fetched stays fetched.
-        if st.get("listed") != _LISTED:
-            n, bad = update_list(web)
-            log.info("list: %d stocks", n)
-            set_state(listed=_LISTED, bad=",".join(bad))
-        update_prices(yh, since)
+    # Also re-read when a market was added mid-round: what is already
+    # fetched stays fetched.
+    if st.get("listed") != _LISTED:
+        n, bad = update_list(web)
+        log.info("list: %d stocks", n)
+        set_state(listed=_LISTED, bad=",".join(bad))
+    figs.start("SEC", "중국 동방재부")      # need only the list
+    update_prices(yh, since, early=True)
+    figs.start("DART")
+    update_prices(yh, since, early=False)
+
+
+class _Figures:
+    """Each source once per run, side by side: different hosts, all waiting
+    on their own pace."""
+    ALL = {"SEC": update_us_fin, "DART": update_kr_fin,
+           "일본 EDINET": update_jp_fin, "대만 FinMind": update_tw_fin,
+           "중국 동방재부": update_cn_fin, "홍콩 동방재부": update_hk_fin}
+
+    def __init__(self, ex, web):
+        self.ex, self.web, self.run = ex, web, {}
+
+    def start(self, *names) -> None:
+        for n in names or self.ALL:
+            if n not in self.run:
+                self.run[n] = self.ex.submit(_figures, n, self.ALL[n],
+                                             self.web)
+
+    def finish(self) -> list[str]:
+        self.start()
         publish()
-        for name, fn, http in (
-                ("SEC", update_us_fin, web), ("DART", update_kr_fin, web),
-                ("일본·대만·중국·홍콩", update_asia_fin, yh)):
-            try:
-                fn(http)
-            except Exception as e:
-                # type only: an httpx message can carry the URL and its key
-                log.warning("%s financials failed: %s", name, type(e).__name__)
-                errs.append(f"{name} 실적 {type(e).__name__}")
+        while wait(self.run.values(), timeout=30).not_done:
+            publish_if_due()
+        return [f.result() for f in self.run.values()]
+
+
+def _figures(name: str, fn, http) -> str:
+    """'' or what went wrong, for the page."""
+    t0 = time.time()
+    try:
+        fn(http)
+        log.info("%s figures done in %.0fs", name, time.time() - t0)
+        return ""
+    except Stop as e:            # our own words, no URL in them
+        log.warning("%s figures stopped: %s", name, e)
+        return f"{name} 실적({e})"
+    except Exception as e:
+        # type only: an httpx message can carry the URL and its key
+        log.warning("%s figures failed: %s", name, type(e).__name__)
+        return f"{name} 실적 {type(e).__name__}"
+
+
+def run() -> None:
+    from curl_cffi import requests as cffi
+    import httpx
+    st = get_state()
+    yh = cffi.Session(impersonate="chrome")
+    with (httpx.Client(follow_redirects=True) as web,
+          ThreadPoolExecutor(6) as ex):
+        figs = _Figures(ex, web)
+        # Prices already read this week (only a figures source is new)?
+        if (float(st.get("done") or 0) < last_sunday().timestamp()
+                or st.get("listed") != _LISTED):
+            _round_prices(yh, web, figs)
+        errs = figs.finish()
+        errs.append(_figures("야후 보충", update_yahoo_fin, yh))
     errs += [f"{MARKETS[mk]['name']} 종목 목록"
              for mk in (get_state().get("bad") or "").split(",") if mk in MARKETS]
-    set_state(done=time.time(), err=" · ".join(errs),
+    set_state(done=time.time(), finver=_FIN_VER,
+              err=" · ".join(filter(None, errs)),
               done_at=datetime.now(KST).strftime("%Y-%m-%d %H:%M"))
     rep = publish()
     log.info("done: %d tenbaggers, %s", len(rep["rows"]), rep["count"])

@@ -1076,8 +1076,15 @@ TW, CN, HK added the same day — `tenbagger.MARKETS`), on their own page right 
   cap bins; the running round picks it up without refetching the others.
 - httpx INFO is silenced in the child: the DART key is in the URL. The SEC
   User-Agent uses a generic contact, never the owner's address.
-- Same sources as the Stock repo (TradingView scanner taxonomy, Yahoo, SEC,
-  DART) but its files are not read: they live outside this container.
+- The page fills while a round runs (owner 2026-12-27): `publish_if_due`
+  every 5 min, SEC/CN figures start with the prices, DART after US+KR, and
+  reasons start for rows whose figures arrived. Don't gate it on `done`.
+- Yearly figures: SEC (US) · DART (KR) · EDINET (JP, needs `EDINET_API_KEY`
+  in `.env`) · FinMind (TW, 24s apart: the ~300/h quota is shared with the
+  Stock bots by IP) · Eastmoney (CN, HK). Yahoo only fills gaps. A new
+  source = bump `_FIN_VER`, which redoes the figures without the prices.
+- Request shapes come from the Stock repo (and AkShare for Eastmoney), but
+  Stock's files are not read: they live outside this container.
 
 ## 🎤 KIND IR → 노트「IR」+ RAG (`src/ir/`, 2026-12-20)
 

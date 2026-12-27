@@ -138,7 +138,7 @@ function num(v){return v.toLocaleString('ko-KR')}
 function pct(v,s){if(v==null)return '–';var p=Math.round(v*100);return (s&&p>0?'+':p<0?'−':'')+Math.abs(p)+'%'}
 function X(v){return v==null?'–':(v>=100?v.toFixed(0):v>=10?v.toFixed(1):v.toFixed(2)).replace(/\.0+$/,'')+'배'}
 function mon(m){return m==null?'–':m<24?Math.round(m)+'개월':(m/12).toFixed(1)+'년'}
-function cash(v,mk){if(v==null)return '–';var a=Math.abs(v),g=v<0?'−':'';
+function cash(v,mk,fc){if(v==null)return '–';var a=Math.abs(v),g=v<0?'−':'';if(fc)return g+num(Math.round(a/1e8))+'억 '+esc(fc);
 if(mk==='US')return g+(a>=1e12?'$'+(a/1e12).toFixed(2)+'T':a>=1e9?'$'+(a/1e9).toFixed(1)+'B':'$'+(a/1e6).toFixed(0)+'M');
 var c=MK[mk].won;return g+(a>=1e12?(a/1e12).toFixed(1)+'조'+c:num(Math.round(a/1e8))+'억'+c)}
 var BK=[[10,'10배 이상','20배 미만'],[20,'20배 이상','30배 미만'],[30,'30배 이상','50배 미만'],
@@ -233,8 +233,8 @@ function detail(r){var L=[];function add(a,b){L.push('<dt>'+a+'</dt><dd>'+b+'</d
 add('저점 → 10배',r.lo+' → '+r.ach+' ('+mon(r.mo)+')');add('최고',X(r.x)+' ('+r.pk+')');add('지금',X(r.now)+' (고점 대비 '+pct(r.off,1)+')');
 add('10배 달성 뒤',['m3','m6','m12','m24'].map(function(k,i){return ['3개월','6개월','1년','2년'][i]+' '+pct(r[k],1)}).join(' · '));
 add('저점 시총 → 지금',cash(r.cap0,r.mk)+' (추정) → '+cash(r.cap,r.mk));
-if(r.by){add('매출',cash(r.r0,r.mk)+' ('+r.by+') → '+cash(r.r1,r.mk)+' ('+esc(r.ey)+')'+(r.rx?' · '+X(r.rx):''));
-add('순이익',cash(r.n0,r.mk)+' → '+cash(r.n1,r.mk)+(r.nx?' · '+X(r.nx):''))}
+if(r.by){add('매출',cash(r.r0,r.mk,r.fc)+' ('+r.by+') → '+cash(r.r1,r.mk,r.fc)+' ('+esc(r.ey)+')'+(r.rx?' · '+X(r.rx):''));
+add('순이익',cash(r.n0,r.mk,r.fc)+' → '+cash(r.n1,r.mk,r.fc)+(r.nx?' · '+X(r.nx):''))}
 if(r.n>1)add('10배 상승 횟수','10년 안에 '+r.n+'번 (가장 큰 것만 표시)');
 add('우리 자료',r.kb?'최근 90일 언급 '+num(r.kb)+'건':'최근 90일 언급 없음');
 return "<div class='dt'><div>"+chart(r)+"</div><div><p><b>"+esc(r.d)+'</b>'+(r.cat?' · '+esc(r.cat):'')+'</p><p>'+
@@ -299,6 +299,9 @@ for(var i=0;i<r.lt.length;i++)if(Math.abs(r.lt[i]-v)<Math.abs(r.lt[j]-v))j=i;
 h=new Date(Date.parse(r.l0)+r.lt[j]*864e5).toISOString().slice(0,10)+' · <b>'+X(r.ln[j])+'</b>'}
 tip.style.display=h?'block':'none';if(h){tip.innerHTML=h;tip.style.left=Math.min(e.clientX+12,innerWidth-tip.offsetWidth-8)+'px';tip.style.top=(e.clientY+14)+'px'}});
 side();draw();
+// still collecting: reload for newer rows, unless the reader is using the page
+if(!D.done){var used=0;['click','input','scroll','keydown'].forEach(function(n){addEventListener(n,function(){used=Date.now()},{passive:true})});
+setInterval(function(){if(!document.hidden&&Date.now()-used>12e4&&!st.open&&!st.q&&!st.mk&&!st.th&&!st.sec&&!st.ind&&!st.drv)location.reload()},3e5)}
 })();
 """
 
@@ -310,13 +313,17 @@ def _esc(s) -> str:
 def _progress(d: dict | None) -> str:
     if d is None:
         return ("<div class='warn'>첫 수집이 아직 시작되지 않았거나 진행 중이야. "
-                "종목이 약 2만 개라 몇 시간 걸리고, 중간 결과부터 여기에 나온다.</div>")
+                "종목이 약 2만 개라 몇 시간 걸리고, 몇 분 뒤부터 찾은 종목이 여기에 차례로 나온다.</div>")
     out = []
     seen = sum(c["seen"] for c in d["count"].values())
     total = sum(c["list"] for c in d["count"].values())
     if not d["done"] and total:
-        out.append(f"첫 수집 중: {total:,}종목 가운데 {seen:,}종목 확인. "
-                   "미국·한국부터, 시총이 큰 종목부터 보므로 비율과 분포는 아직 치우쳐 있다.")
+        out.append(
+            (f"<b>첫 수집 중 {seen / total:.0%}</b> ({seen:,}/{total:,}종목). "
+             "미국·한국부터, 시총이 큰 종목부터 보므로 개수와 비율은 계속 바뀐다. "
+             if seen < total else
+             "<b>주가는 모두 확인했고 실적을 받는 중.</b> ")
+            + "실적과 상승 이유는 들어오는 대로 채워지고, 화면은 5분쯤마다 새로 고쳐진다.")
     if d["err"]:
         out.append(f"수집 문제: {_esc(d['err'])} (한 시간 안에 다시 시도)"
                    if not d["done"] or "중단" in d["err"] else
@@ -350,7 +357,7 @@ def _method(d: dict) -> str:
         "같은 사건이나 시세 오류일 수 있어 뺐다.</li>"
         f"{li}"
         "<li>출처: TradingView(종목·업종, Stock과 같은 분류) · Yahoo Finance(주가) · SEC EDGAR(미국 "
-        "실적) · OpenDART(한국 실적) · Yahoo(일본·대만·중국·홍콩 실적). 야후 실적은 최근 4년쯤만 있어 그 전에 오른 종목은 「실적 자료 없음」이 많다. 매주 일요일 "
+        "실적) · OpenDART(한국 실적) · EDINET(일본 실적) · FinMind(대만 실적) · 동방재부(중국·홍콩 실적). 여기서 빠진 곳은 야후가 최근 4년쯤을 채우고, 그래도 없으면 「실적 자료 없음」이다. 매주 일요일 "
         "10시 이후 갱신.</li></ul>")
 
 
@@ -371,8 +378,8 @@ def _page(token: str, d: dict | None) -> str:
         "지금 상장된 종목만 있어서 달성 뒤 성과는 실제보다 좋게 보인다.</p>"
         f"{_progress(d)}")
     tail = f"</div><script src='/{t}/console.js' defer></script></body></html>"
-    if d is None or not d["rows"]:
-        return head + tail
+    if d is None or not d["rows"]:      # nothing yet: look again by itself
+        return head + "<script>setTimeout(function(){location.reload()},12e4)</script>" + tail
     won = {"US": "", "KR": "원", "JP": "엔", "TW": " 대만달러",
            "CN": "위안", "HK": " 홍콩달러"}
     d = d | {"mk": {k: {"f": m["flag"], "n": m["name"], "won": won[k]}

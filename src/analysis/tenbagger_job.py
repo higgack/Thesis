@@ -79,10 +79,13 @@ def _parse(text: str, n: int) -> dict[int, tuple[str, str, str]]:
 
 
 def _todo() -> list[dict]:
-    """The biggest rises still without a story for their current episode."""
+    """The biggest rises still without a story for their current episode.
+    During the first round only companies whose figures have arrived: the
+    prompt needs them."""
     if not T.REPORT.exists():
         return []
-    rows = json.loads(T.REPORT.read_text(encoding="utf-8"))["rows"]
+    rep = json.loads(T.REPORT.read_text(encoding="utf-8"))
+    rows = [r for r in rep["rows"] if rep["done"] or r["d"] != T.D_NONE]
     with T.conn() as c:
         have = {r["sym"]: (r["key"], r["text"], r["tries"])
                 for r in c.execute("SELECT sym, key, text, tries FROM story")}
@@ -102,7 +105,7 @@ def _describe(i: int, r: dict) -> str:
         if v is None:
             return "?"
         return (f"{v / 1e6:,.0f}백만달러" if r["mk"] == "US"
-                else f"{v / 1e8:,.0f}억 {T.MARKETS[r['mk']]['cur']}")
+                else f"{v / 1e8:,.0f}억 {r.get('fc') or T.MARKETS[r['mk']]['cur']}")
     s = (f"{i}. {r['nm']} ({r['s']}, {T.MARKETS[r['mk']]['name']}, "
          f"{r['ind']}) 저점 {r['lo'][:7]} → 10배 {r['ach'][:7]}, "
          f"고점 {r['pk'][:7]} {r['x']}배")
@@ -183,10 +186,8 @@ async def _gemini(user: str) -> tuple[str, str] | None:
 
 
 async def _story_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    # Financials arrive at the end of a round, and the prompt needs them.
     # Claude merely busy with a note = wait for the next turn, not Gemini.
-    if ((claude_sub.available() and claude_sub.busy())
-            or not (await asyncio.to_thread(T.get_state)).get("done")):
+    if claude_sub.available() and claude_sub.busy():
         return
     rows = await asyncio.to_thread(_todo)
     if not rows:
