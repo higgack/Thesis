@@ -3,6 +3,9 @@
 The contest app 「근거나침반」 lives on Cloud Run with its own code. This page
 only FRAMES that one site, so ours is always the same version as the contest's
 (owner: "똑같이 업데이트되게"). Don't copy the app in here: two copies drift.
+The contest site keeps its own look; in this frame it wears ours. The page reads
+the live design tokens and hands their colours over in the address (`skin=`,
+read by the app's theme.js), so a token change here carries over by itself.
 A `#<run id>` or `#ask=<question>` on this page is handed to the frame.
 """
 from __future__ import annotations
@@ -23,18 +26,23 @@ html,body{height:100%}
 body{margin:0;display:flex;flex-direction:column;font:15px/1.55 'Inter',-apple-system,
 BlinkMacSystemFont,"Segoe UI","Apple SD Gothic Neo","Noto Sans KR",sans-serif;
 background:var(--bg);color:var(--text);word-break:keep-all}
-header{padding:14px 16px 10px}
-header h1{margin:0 0 4px;font-size:22px;color:var(--heading)}
+header{width:100%;max-width:1180px;margin:0 auto;padding:24px 16px 0}
+header h1{margin:0 0 4px;font-size:24px;color:var(--heading)}
 header .sub,.note{color:var(--muted);font-size:13px}
 .note{margin:4px 0 0}
 a{color:var(--accent);text-decoration:none} a.nav{margin-right:10px}
-iframe{flex:1 1 auto;width:100%;min-height:70vh;border:0;
-border-top:1px solid var(--border)}
+iframe{flex:1 1 auto;width:100%;min-height:70vh;border:0;background:var(--bg)}
 """
 
-_JS = """(function(){var f=document.getElementById('app'),o=document.getElementById('out');
-function go(){var t=document.documentElement.getAttribute('data-theme')==='dark'?'dark':'light';
-f.src=f.dataset.src+'/?theme='+t+location.hash;o.href=f.dataset.src+'/'+location.hash;}
+_JS = """(function(){var f=document.getElementById('app'),o=document.getElementById('out'),
+root=document.documentElement;
+function go(){var dark=root.dataset.theme==='dark',c=getComputedStyle(root),skin=[
+['bg','--bg'],['card','--panel'],['ink','--text'],['head','--heading'],['soft','--muted'],
+['line','--border'],['main','--accent'],['main-soft','--panel-alt'],['btn','--primary'],
+['btn-ink',dark?'--heading':'--panel']].map(function(p){
+return p[0]+'-'+c.getPropertyValue(p[1]).trim().slice(1);}).join('_');
+f.src=f.dataset.src+'/?theme='+(dark?'dark':'light')+'&skin='+skin+location.hash;
+o.href=f.dataset.src+'/'+location.hash;}
 addEventListener('hashchange',go);go();})();"""
 
 

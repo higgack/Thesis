@@ -1137,6 +1137,9 @@ Owner request: use the contest app 「근거나침반」 here too, right after �
   without the owner's OK.
 - The app must stay frameable: no `frame-ancestors` / `X-Frame-Options`
   there (a test in the app checks it).
+- **Two looks, one app** (owner 2026-12-31): the contest site keeps its own
+  design, the framed one wears ours. The page sends the live token colours in
+  `?skin=`; layout tweaks for the frame are the `.guest` rules in the app.
 - `/compass <질문>` only builds a link (`#ask=`): the owner approves the plan
   on the web page. Stock data never goes into it.
 
