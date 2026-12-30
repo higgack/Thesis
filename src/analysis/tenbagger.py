@@ -1467,14 +1467,20 @@ def careful(bars: list, ep: dict) -> tuple[list, dict]:
     return bars, ep
 
 
+def plain_name(name: str) -> str:
+    """The register writes 「효성중공업보통주」; readers and our notes do not."""
+    return re.sub(r"\s*보통주$", "", name or "") or name
+
+
 def build() -> dict:
     from ..store.kg import _canon_key
     from . import tenbagger_shares as shares
     said = _mentions()
     with conn() as c:
         st = {r["k"]: r["v"] for r in c.execute("SELECT k, v FROM state")}
-        uni = {r["sym"]: {**r, "industry": _IND_KO.get(r["industry"],
-                                                       r["industry"])}
+        uni = {r["sym"]: {**r, "name": plain_name(r["name"]),
+                          "industry": _IND_KO.get(r["industry"],
+                                                  r["industry"])}
                for r in c.execute("SELECT * FROM uni WHERE live=1")}
         px = c.execute("SELECT * FROM px").fetchall()
         story = {r["sym"]: r for r in c.execute("SELECT * FROM story")}
