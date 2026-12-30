@@ -286,10 +286,13 @@ if(r.dip!=null)add('10배 가는 길','가장 크게 밀린 폭 '+pct(r.dip,1)+'
 add('시가총액',r.cap0?[['저점',r.cap0],['10배',r.cap0*r.ax*(r.sl||1)],['고점',r.cap0*r.x*(r.sp||1)],['지금',r.cap]].map(function(c){return c[0]+' '+cash(c[1],r.mk)}).join(' → ')+" <span class='note'>"+(r.sn?'그때 주식 수로 계산':'추정: 그때 주식 수를 몰라 지금 주식 수로 계산')+'</span>':'지금 '+cash(r.cap,r.mk));
 if(r.sn){add('주식 수 변화','저점 → 10배 '+chg(r.sl)+' · 저점 → 지금 '+chg(r.sn)+" <span class='note'>분할·무상증자는 뺌</span>");add('시총 기준 최고',X(r.x*r.sp)+" <span class='note'>주가 "+X(r.x)+' × 주식 수 '+X(r.sp)+'</span>')}
 if(r.li)add('정식 상장',r.li+' <span class="note">그 전 장외 가격은 뺌</span>');
-var top=function(v,y){return r.py?' → 최고 때 '+cash(v,r.mk,r.fc)+(y?' ('+esc(r.py)+')':''):''},gx=function(a,b){return a>0&&b>0?' · 저점 때의 '+X(b/a):''};
-if(r.by){add('매출','저점 때 '+cash(r.r0,r.mk,r.fc)+' ('+r.by+') → 10배 때 '+cash(r.r1,r.mk,r.fc)+' ('+esc(r.ey)+')'+(r.rx?' · '+X(r.rx):'')+top(r.r2,1)+(r.py&&r.rx?gx(r.r0,r.r2):''));
-add('순이익','저점 때 '+cash(r.n0,r.mk,r.fc)+' → 10배 때 '+cash(r.n1,r.mk,r.fc)+(r.nx?' · '+X(r.nx):'')+top(r.n2)+(r.py?gx(r.n0,r.n2):''))}
-else if(r.py){add('매출','최고 때 '+cash(r.r2,r.mk,r.fc)+' ('+esc(r.py)+')');add('순이익','최고 때 '+cash(r.n2,r.mk,r.fc))}
+var gx=function(a,b){return a>0&&b>0?' · 저점 때의 '+X(b/a):''};
+/* 저점 → 10배 → 최고 → 지금. 최고 때와 지금이 같은 기간이면 한 번만 적는다 */
+function flow(k,y,g){var P=[],same=r.py&&r.py===r.cy,yr=function(v){return y?' ('+esc(v)+')':''},m=function(v){return r.by&&g?gx(r[k+0],v):''};
+if(r.by){P.push('저점 때 '+cash(r[k+0],r.mk,r.fc)+yr(r.by));P.push('10배 때 '+cash(r[k+1],r.mk,r.fc)+yr(r.ey)+(r[k==='r'?'rx':'nx']?' · '+X(r[k==='r'?'rx':'nx']):''))}
+if(r.py)P.push('최고 때'+(same?'·지금 ':' ')+cash(r[k+2],r.mk,r.fc)+yr(r.py)+m(r[k+2]));
+if(r.cy&&!same)P.push('<b>지금 '+cash(r[k+3],r.mk,r.fc)+'</b>'+yr(r.cy)+m(r[k+3]));return P.join(' → ')}
+if(r.by||r.py||r.cy){add('매출',flow('r',1,r.rx));add('순이익',flow('n',0,1))}
 if(r.n>1)add('10배 상승 횟수','10년 안에 '+r.n+'번 (가장 큰 것만 표시)');
 if((r.acts||[]).length)add('상승 중 공시',r.acts.slice(0,8).map(esc).join(' · ')+(r.acts.length>8?' 외 '+(r.acts.length-8)+'건':''));
 fls(r).forEach(function(k){add(FL[k][0],FL[k][1])});
@@ -358,8 +361,8 @@ $('thin').onchange=function(){st.thin=!this.checked;draw()};
 $('blip').onchange=function(){st.blip=!this.checked;draw()};$('iss').onchange=function(){st.iss=!this.checked;draw()};
 $('q').oninput=function(){st.q=this.value.trim();st.n=50;draw()};
 $('more').onclick=function(){st.n+=100;list(rows())};
-$('csv').onclick=function(){var H=['시장','종목','기업','업종','산업','저점일','10배 달성일','걸린 개월','최고일','최고 배수','현재 배수','달성 1개월 뒤','3개월 뒤','6개월 뒤','1년 뒤','2년 뒤','지수 대비 1년','1년 안 최대 하락','고점 대비','10배 전 최대 하락','10배 위 주 수','반짝','정식 상장','저점→10배 주식 수(배)','저점→고점 주식 수(배)','저점→지금 주식 수(배)','저점 시총','지금 시총','실적 유형','매출 배수','순이익 배수','최고 때 기준','최고 때 매출','최고 때 순이익','이유 분류','테마','이유(AI)','작성','저유동성','주의','상승 중 공시'],
-K=['mk','s','nm','sec','ind','lo','ach','mo','pk','x','now','m1','m3','m6','m12','m24','ex','dd','off','dip','hold','blip','li','sl','sp','sn','cap0','cap','d','rx','nx','py','r2','n2','cat','th','why','ai','thin','fl','acts'];
+$('csv').onclick=function(){var H=['시장','종목','기업','업종','산업','저점일','10배 달성일','걸린 개월','최고일','최고 배수','현재 배수','달성 1개월 뒤','3개월 뒤','6개월 뒤','1년 뒤','2년 뒤','지수 대비 1년','1년 안 최대 하락','고점 대비','10배 전 최대 하락','10배 위 주 수','반짝','정식 상장','저점→10배 주식 수(배)','저점→고점 주식 수(배)','저점→지금 주식 수(배)','저점 시총','지금 시총','실적 유형','매출 배수','순이익 배수','최고 때 기준','최고 때 매출','최고 때 순이익','지금 기준','지금 매출','지금 순이익','이유 분류','테마','이유(AI)','작성','저유동성','주의','상승 중 공시'],
+K=['mk','s','nm','sec','ind','lo','ach','mo','pk','x','now','m1','m3','m6','m12','m24','ex','dd','off','dip','hold','blip','li','sl','sp','sn','cap0','cap','d','rx','nx','py','r2','n2','cy','r3','n3','cat','th','why','ai','thin','fl','acts'];
 var s=[H].concat(rows().map(function(r){return K.map(function(k){return k==='fl'?fls(r).map(function(f){return FL[f][0]}).join(', '):k==='acts'?(r.acts||[]).join(', '):r[k]})})).map(function(l){return l.map(function(v){v=v==null?'':String(v);
 if(/^[=+@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'}).join(',')}).join('\r\n');
 var a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+s],{type:'text/csv'}));a.download='tenbagger_'+D.at.slice(0,10)+'.csv';a.click()};
@@ -441,7 +444,7 @@ def _method(d: dict) -> str:
         f"확인한 종목 {cov['sh']:,}/{cov['n']:,}개. 나머지는 지금 주식 수로 되돌린 값이라 증자가 많았으면 실제보다 크게 나온다.</li>"
         "<li><b>증자 많음</b>: 저점에서 10배까지 가는 동안 주식 수가 50% 넘게 늘어난 종목. "
         "액면분할·무상증자로 는 것은 뺀다. 합병이나 전환사채로 늘어난 것도 들어간다.</li>"
-        "<li><b>매출·순이익</b>: 저점 때 = 저점 전 해, 10배 때 = 10배가 된 해, 최고 때 = 주가가 가장 높았던 해(그 해 실적이 아직 없으면 최근 12개월이나 전 해).</li>"
+        "<li><b>매출·순이익</b>: 저점 때 = 저점 전 해, 10배 때 = 10배가 된 해, 최고 때 = 주가가 가장 높았던 해(그 해 실적이 아직 없으면 최근 12개월이나 전 해), 지금 = 최근 12개월(없으면 2년 안의 가장 최근 연간 실적).</li>"
         "<li><b>반짝</b>: 10배 이상에서 끝난 주가 모두 합쳐 4주가 안 되는 종목(달성 후 3개월이 지난 것만). 개수에는 들어가고, 위의 체크로 뺄 수 있다.</li>"
         "<li><b>저유동성</b>: 저점 무렵 한 주 거래대금이 나라별로 약 100만 달러(한국 10억원) 미만.</li>"
         "<li><b>액면분할·병합·감자</b>: 야후의 조정된 주가를 쓰고, 분할 기록이 있는데 주가에 안 들어간 것은 여기서 "

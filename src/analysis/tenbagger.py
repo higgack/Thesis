@@ -1334,6 +1334,18 @@ def at_peak(fin: dict, pk: date, ttm: tuple | None) -> dict:
     return {"py": y, "r2": v[0], "n2": v[1]}
 
 
+def as_of_now(fin: dict, ttm: tuple | None) -> dict:
+    """Revenue and profit today (owner 2026-12-31): the last 12 months, else
+    the newest yearly report while it is at most two years old."""
+    y = max((y for y, v in fin.items() if v[0] is not None
+             or v[1] is not None), default=0)
+    if ttm:
+        return {"cy": "최근 12개월", "r3": ttm[0], "n3": ttm[1]}
+    if y >= date.today().year - 2:
+        return {"cy": f"{y}", "r3": fin[y][0], "n3": fin[y][1]}
+    return {}
+
+
 # TradingView's own Korean names that read oddly (owner 2026-12-30: "의약품:
 # 주요가 무슨 뜻이야?"). Major = makers of their own branded drugs.
 _IND_KO = {"의약품: 주요": "제약(신약·오리지널)", "의약품: 기타": "제약(기타)",
@@ -1341,7 +1353,7 @@ _IND_KO = {"의약품: 주요": "제약(신약·오리지널)", "의약품: 기�
 
 
 # ── the page's data ─────────────────────────────────────────────────────────
-_REP_VER = 6       # bump when build() adds a field: the bot then republishes
+_REP_VER = 7       # bump when build() adds a field: the bot then republishes
 _FWD = (("m1", 4), ("m3", 13), ("m6", 26), ("m12", 52), ("m24", 104))
 
 
@@ -1560,6 +1572,7 @@ def build() -> dict:
         row |= driver(mk, fin.get(p["sym"], {}), lo_d, ach_d, row["ax"], ttm)
         row |= at_peak(fin.get(p["sym"], {}), date.fromisoformat(row["pk"]),
                        ttm)
+        row |= as_of_now(fin.get(p["sym"], {}), ttm)
         cap = u["cap"]
         row |= {"s": p["sym"], "y": p["yahoo"], "mk": mk, "nm": u["name"],
                 "sec": u["sector"], "ind": u["industry"], "cap": cap,
