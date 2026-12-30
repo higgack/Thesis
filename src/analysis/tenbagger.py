@@ -1319,8 +1319,29 @@ def driver(mk: str, fin: dict, lo: date, ach: date, mult: float,
     return {**out, "d": d}
 
 
+def at_peak(fin: dict, pk: date, ttm: tuple | None) -> dict:
+    """Revenue and profit of the year the price peaked (owner 2026-12-30).
+    Same order as the 10x year: that year, the last 12 months while the year
+    has no report yet, else the year before."""
+    if pk.year in fin:
+        y, v = f"{pk.year}", fin[pk.year]
+    elif ttm and (date.today() - pk).days < 400:
+        y, v = "최근 12개월", ttm
+    elif pk.year - 1 in fin:
+        y, v = f"{pk.year - 1}", fin[pk.year - 1]
+    else:
+        return {}
+    return {"py": y, "r2": v[0], "n2": v[1]}
+
+
+# TradingView's own Korean names that read oddly (owner 2026-12-30: "의약품:
+# 주요가 무슨 뜻이야?"). Major = makers of their own branded drugs.
+_IND_KO = {"의약품: 주요": "제약(신약·오리지널)", "의약품: 기타": "제약(기타)",
+           "의약품: 제네릭": "제약(복제약)", "의약품: 일반": "제약(복제약)"}
+
+
 # ── the page's data ─────────────────────────────────────────────────────────
-_REP_VER = 5       # bump when build() adds a field: the bot then republishes
+_REP_VER = 6       # bump when build() adds a field: the bot then republishes
 _FWD = (("m1", 4), ("m3", 13), ("m6", 26), ("m12", 52), ("m24", 104))
 
 
@@ -1452,7 +1473,9 @@ def build() -> dict:
     said = _mentions()
     with conn() as c:
         st = {r["k"]: r["v"] for r in c.execute("SELECT k, v FROM state")}
-        uni = {r["sym"]: r for r in c.execute("SELECT * FROM uni WHERE live=1")}
+        uni = {r["sym"]: {**r, "industry": _IND_KO.get(r["industry"],
+                                                       r["industry"])}
+               for r in c.execute("SELECT * FROM uni WHERE live=1")}
         px = c.execute("SELECT * FROM px").fetchall()
         story = {r["sym"]: r for r in c.execute("SELECT * FROM story")}
         fin: dict[str, dict] = {}
@@ -1529,6 +1552,8 @@ def build() -> dict:
         if mk == "HK" and cur != "HKD":
             row["fc"] = cur
         row |= driver(mk, fin.get(p["sym"], {}), lo_d, ach_d, row["ax"], ttm)
+        row |= at_peak(fin.get(p["sym"], {}), date.fromisoformat(row["pk"]),
+                       ttm)
         cap = u["cap"]
         row |= {"s": p["sym"], "y": p["yahoo"], "mk": mk, "nm": u["name"],
                 "sec": u["sector"], "ind": u["industry"], "cap": cap,
