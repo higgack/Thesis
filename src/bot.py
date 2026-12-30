@@ -2255,14 +2255,14 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 🛠️ <b>도구</b>
   /search_my_brain · /compare_papers · /web_search · /ingest_url
-  /search_papers · /search_papers_advanced · /paper_stats 상세: /papers_guide
-  /search_patents · /search_patents_advanced · /patent_stats 상세: /patents_guide
+  /search_papers &lt;kw&gt; [source=hal](11곳) · /search_papers_advanced · /paper_stats 📖/papers_guide
+  /search_patents · /search_patents_advanced · /patent_stats 📖/patents_guide
   🕸 KG(시범): /kg_extract · /kg
 
-📚 <b>위키</b>(매시·요약 1일1회): /wiki · /wiki_today · /wiki_recent · /wiki_new · /wiki_lint · /wiki_status · /wiki_cost · /wiki_run · /wiki_drain · /wiki_split · /wiki_dedup · /wiki_prune · /wiki_prune_confirm · /wiki_fix · /wiki_fix_confirm · /wiki_rename · /wiki_delete · /wiki_backfill · /wiki_pending · /wiki_failed · /wiki_off · /wiki_on · 상세: /wiki_guide
+📚 <b>위키</b>(매시·요약 1일1회): /wiki · /wiki_today · /wiki_recent · /wiki_new · /wiki_lint · /wiki_status · /wiki_cost · /wiki_run · /wiki_drain · /wiki_split · /wiki_dedup · /wiki_prune · /wiki_prune_confirm · /wiki_fix · /wiki_fix_confirm · /wiki_rename · /wiki_delete · /wiki_backfill · /wiki_pending · /wiki_failed · /wiki_off · /wiki_on 📖/wiki_guide
 
-📒 <b>학습 노트</b>: /notes · /notes_resync · 상세: /notes_guide
-🔖 <b>링크 보관함</b>(원본만·₩0): /links [kw] · /links_bind · 상세: /links_guide
+📒 <b>학습 노트</b>: /notes · /notes_resync 📖/notes_guide
+🔖 <b>링크 보관함</b>(원본만·₩0): /links [kw] · /links_bind 📖/links_guide
 🎤 <b>KIND IR</b>(18시 노트+RAG): /ir [now]
 
 🇰🇷 <b>한국</b>
@@ -2273,9 +2273,9 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
         /kr_outcomes · /kr_govt_reports · /kr_agency_rnd · /kr_rnd_issues
   DART: /kr_disclosures &lt;회사&gt; (최근 공시→📥 학습)
 
-ℹ️ <b>기타</b>: /start · /help · 상세: /guide_lookup
+ℹ️ <b>기타</b>: /start · /help 📖/guide_lookup(상세)
 
-<b>【3. 핵심】</b> 자료→요약·임베딩·Obsidian · 자연어→도구 · 메모리 7턴
+<b>【3. 핵심】</b> 자료→요약·임베딩·Obsidian · 메모리 7턴
 
 <b>【4. 자연어 트리거】</b>
 🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)·가이던스·차트
@@ -2564,6 +2564,7 @@ yt-dlp 가 깨져있던 동안 stub 으로 학습된 YouTube 자료를 찾아
 <b>/search_papers &lt;키워드&gt;</b>
 6소스 라우팅 (S2 / arXiv / OpenAlex / CrossRef / IEEE / PubMed) 에서
 2-3곳 + 추가 5곳 (Europe PMC / DOAJ / HAL / OpenAIRE / J-STAGE) 병렬.
+한 곳만 보기: <code>/search_papers hybrid bonding source=hal</code>
 결과에 한국어 번역 + OA 배지 + 🏛️ 소속 + 🏷️ concepts + 인용 N회.
 
 <b>/search_patents &lt;키워드&gt;</b>
@@ -3292,6 +3293,20 @@ advanced/stats 는 OpenAlex 단일 백엔드.
 packaging / hybrid bonding / LLM / cancer 등) 에 따라 최적 백엔드
 2-3개 자동 선택 + 추가 5곳 병렬 호출. 여러 곳에서 나온 논문이 위로
 오고, 빈 초록·PDF 는 다른 소스 값으로 채움.
+
+<b>추가 5곳은 이런 자료:</b>
+• <code>europepmc</code> — 의생명·소재 학술지, 프리프린트
+• <code>doaj</code> — 무료 공개 학술지
+• <code>hal</code> — 프랑스 연구소 (CEA-Leti 하이브리드 본딩 포함)
+• <code>openaire</code> — 대학 저장소, 학위논문
+• <code>jstage</code> — 일본 학회지 (초록 없음, 제목만)
+
+<b>한 곳만 골라 보기 — source=</b>
+<code>/search_papers hybrid bonding source=hal</code>
+<code>/search_papers wafer bonding source=jstage,openaire</code>
+그 밖의 이름: openalex · arxiv · s2 · crossref · pubmed
+(ieee · core 는 .env 에 키가 있을 때만)
+영문 키워드 권장 — 한글은 대부분 OpenAlex 에서만 나옴.
 
 결과 (최대 15편) 에 한국어 번역 + 풍부한 메타데이터:
 • (년도) · 🔓 OA · 논문 type
@@ -7584,17 +7599,21 @@ async def cmd_search_papers(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     when the model cooperates."""
     if not _is_owner(update):
         return
-    q = " ".join(ctx.args).strip()
-    if not q:
-        await update.message.reply_text("사용법: /search_papers <검색어>")
+    from .agent import papersearch
+    q, only, unknown = papersearch.split_sources(" ".join(ctx.args))
+    if not q or unknown:
+        await update.message.reply_text(
+            (f"⚠️ 쓸 수 없는 소스: {', '.join(unknown)}\n" if unknown else "")
+            + "사용법: /search_papers <검색어> [source=이름,이름]\n"
+            "예: /search_papers hybrid bonding source=hal\n"
+            f"쓸 수 있는 소스: {', '.join(papersearch.source_names())}")
         return
     async with _SustainedTyping(update, ctx):
         status = await update.message.reply_text(
             f"🔍 '{q}' 논문 검색 중... (한국어 번역 포함)"
         )
         try:
-            from .agent import papersearch
-            results = await papersearch.search(q, limit=50)
+            results = await papersearch.search(q, limit=50, only=only)
         except Exception as e:
             log.exception("search_papers direct call failed for %r", q)
             try:

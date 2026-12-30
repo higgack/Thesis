@@ -195,4 +195,7 @@ async def search_one(fn, query: str, limit: int) -> list[dict]:
     if not _terms(query):
         return []
     rows = await fn(query, min(limit, 20))
-    return [r for r in rows if r["title"] and relevant(r, query)]
+    rows = [r for r in rows if r["title"] and relevant(r, query)]
+    # query words in the title first: DOAJ put a paper that merely mentions
+    # "hybrid" and "bonding" in its abstract above hybrid-bonding papers
+    return sorted(rows, key=lambda r: not relevant({**r, "abstract": ""}, query))

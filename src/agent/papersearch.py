@@ -555,18 +555,50 @@ def _merge_dedup(per_backend: list[list[dict]], limit: int,
 # Public entry point
 # ---------------------------------------------------------------------------
 
-async def search(query: str, limit: int = 15) -> list[dict]:
+# Accepted by `source=` in /search_papers, besides the backend names
+_SOURCE_ALIASES = {"epmc": "europepmc", "semanticscholar": "s2"}
+
+
+def split_sources(text: str) -> tuple[str, list[str], list[str]]:
+    """"bonding source=hal,j-stage" → ("bonding", ["hal", "jstage"], []).
+    The third list is names we don't know or can't use without a key."""
+    names: list[str] = []
+    rest: list[str] = []
+    for w in text.split():
+        k, eq, v = w.partition("=")
+        if eq and k.lower() in ("source", "src"):
+            names += [re.sub(r"[\s_-]", "", n.lower())
+                      for n in v.split(",") if n.strip()]
+        else:
+            rest.append(w)
+    names = list(dict.fromkeys(_SOURCE_ALIASES.get(n, n) for n in names))
+    usable = source_names()
+    return (" ".join(rest), [n for n in names if n in usable],
+            [n for n in names if n not in usable])
+
+
+def source_names() -> list[str]:
+    """Sources usable now (IEEE and CORE only with their keys)."""
+    return [n for n in (*_BACKENDS, *papersources.active())
+            if n != "ieee" or os.getenv("IEEE_API_KEY", "").strip()]
+
+
+async def search(query: str, limit: int = 15,
+                 only: list[str] | None = None) -> list[dict]:
     """Smart-routed multi-source search.
 
     Picks 2-3 backends based on the query domain and runs them in
     parallel with every extra source (papersources.py, 12s each so a
     slow one can't hold the answer). Merges by rank, dedups by DOI / title.
     On total failure (every backend errored or returned empty), falls
-    back to a final arXiv attempt so the user gets *something*."""
-    backends = _route_backends(query)
+    back to a final arXiv attempt so the user gets *something*.
+    `only` = names from source_names(): ask just those, no fallback."""
     # Cap parallel fan-out at 3 to keep the agent turn snappy.
-    selected = backends[:3]
+    selected = _route_backends(query)[:3]
     extra = papersources.active()
+    if only:
+        selected = [n for n in only if n in _BACKENDS]
+        extra = {n: fn for n, fn in extra.items() if n in only}
     # Each backend gets up to `limit` so the merge can fill the final
     # list even if one source dominates relevance.
     coros = [_BACKENDS[name](query, limit) for name in selected]
@@ -587,7 +619,7 @@ async def search(query: str, limit: int = 15) -> list[dict]:
             log.info("paper_search backend %s returned empty", name)
 
     merged = _merge_dedup(per_backend, limit, primary)
-    if merged:
+    if merged or only:
         return merged
 
     # Last-ditch arXiv fallback when everything else failed/empty.

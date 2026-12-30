@@ -6,7 +6,7 @@
 
 ## 두 가지 논문 워크플로우
 
-1. **검색 후 저장** — `/find <검색어>` → Semantic Scholar에서 상위 5개 후보 표시 → 마음에 드는 링크를 그대로 봇에 보내면 ingest.
+1. **검색 후 저장** — `/search_papers <검색어>` → 학술 소스 11곳에서 후보 표시 (`source=hal`처럼 한 곳만도 가능) → 마음에 드는 링크를 그대로 봇에 보내면 ingest.
 2. **수집·기억** — PDF 파일을 봇에 첨부 → 본문 추출 → arXiv ID 감지되면 **arXiv abstract를 무료 요약으로 사용**, 아니면 Flash-Lite로 요약 → Obsidian의 `Papers/`에 `.md` 저장.
 
 ## 아키텍처
@@ -29,7 +29,7 @@
               Gemini gemini-embedding-001
 
 [User DM "질문"] → Hybrid retrieve (Chroma + BM25) → Gemini Flash 답변
-[/find <q>]      → Semantic Scholar 검색 → 후보 5개 표시
+[/search_papers <q>] → 학술 소스 11곳 검색 → 후보 표시
 [/deep <q>]      → 같은 RAG, Claude Opus가 오래 생각해 답변 (안 되면 Gemini Pro)
 ```
 
@@ -132,7 +132,7 @@ fly deploy
 |---|---|
 | (DM 텍스트) | 자연어 질문 → Gemini Flash로 RAG 답변 |
 | (DM URL/PDF) | 즉시 ingest |
-| `/find <검색어>` | Semantic Scholar로 논문 5개 검색 |
+| `/search_papers <검색어>` | 학술 소스 11곳에서 논문 검색 (상세: `/papers_guide`) |
 | `/deep <질문>` | Claude Opus로 깊게 답변 (안 되면 Gemini Pro) |
 | `/recent` | 최근 수집 10개 |
 | `/stats` | 문서·청크 수 |

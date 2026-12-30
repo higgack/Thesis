@@ -98,7 +98,7 @@ _SYSTEM = """당신은 사용자의 개인 세컨드브레인 에이전트입니
 # 도구
 - search_my_brain: 사용자가 저장한 자료에서 특정 사실/구절 검색 (단일 질문). 결과의 'kg_facts'는 저장 자료에서 추출한 개체 간 관계(예: "삼성전기 —경쟁사→ 무라타") 목록이다.
 - compare_papers: 같은 주제의 여러 자료 요약을 한 번에 모아 비교/종합 (다수 자료 통합)
-- search_papers: 외부 학술 논문 검색 (다중 소스: S2 / arXiv / OpenAlex / CrossRef / IEEE / PubMed — 쿼리 도메인에 따라 자동 라우팅). limit 기본값 15, 특별한 사유 없으면 15 그대로 사용. 결과에 url/pdf 포함되어 사용자가 바로 다운로드 가능.
+- search_papers: 외부 학술 논문 검색 (다중 소스: S2 / arXiv / OpenAlex / CrossRef / IEEE / PubMed + Europe PMC / DOAJ / HAL / OpenAIRE / J-STAGE — 쿼리 도메인에 따라 자동 라우팅). limit 기본값 15, 특별한 사유 없으면 15 그대로 사용. 결과에 url/pdf 포함되어 사용자가 바로 다운로드 가능.
 - search_patents: 외부 특허 검색 (EPO OPS, DOCDB 글로벌 커버 — EP/WO/US/KR/JP/DE/CN 등). limit 기본 15. 결과에 patent_number (jurisdiction prefix 포함, US11234567B2/EP3456789A1), inventors, assignee, publication date, abstract, Google Patents URL 포함. "특허/patent/출원/IP/prior art" **키워드** 에 트리거 (free-text query). CQL `txt=<query>` 가 title+abstract+claims 다 스캔.
 - search_company_patents: KIPRIS Plus 출원인명 검색 (한국 특허 전용). 입력은 **회사명/기관명** (출원인), 키워드 아님. "[삼성전기/SK하이닉스/LG에너지솔루션 등 한국 회사] 특허/IP 알려줘/보유" 류 트리거. 결과: 출원번호·등록번호·출원일·등록일·제목·출원인·Google Patents URL. 외국 회사 (NVIDIA/TSMC/Intel) 는 search_patents 사용.
 - ingest_url: 새 URL을 저장소에 영구 보관
