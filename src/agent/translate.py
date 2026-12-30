@@ -50,11 +50,18 @@ def _has_items(resp: str) -> bool:
         return False
 
 
+def _abstract_in(r: dict) -> str:
+    """The abstract as sent: whole sentences up to 800 chars + " …". A bare
+    [:800] cut mid-word and the Korean ended in "Nan" (2026-12-31)."""
+    from ..ingest.textnorm import truncate_at_sentence
+    return truncate_at_sentence((r.get("abstract") or "").strip(), 800)
+
+
 def _cache_key(r: dict) -> str:
     """Same text that _translate_one_batch sends (abstract cut at 800).
     '' for rows it would skip anyway (already Korean / empty)."""
     title = (r.get("title") or "").strip()
-    abstract = (r.get("abstract") or "").strip()[:800]
+    abstract = _abstract_in(r)
     if not title and not abstract:
         return ""
     if _is_hangul(title) and (not abstract or _is_hangul(abstract)):
@@ -96,7 +103,7 @@ async def _translate_one_batch(batch: list[dict],
     lines: list[str] = []
     for i, r in enumerate(batch, 1):
         title = (r.get("title") or "").strip()
-        abstract = (r.get("abstract") or "").strip()[:800]
+        abstract = _abstract_in(r)
         # Skip translation for rows already in Korean — saves ~30% of
         # tokens on /company_patents (KIPRIS) and /kr_papers (KISTI).
         if _is_hangul(title) and (not abstract or _is_hangul(abstract)):
