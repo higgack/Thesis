@@ -225,14 +225,15 @@ if(x.length<20||z.length<20)return '';var s=ranks(x,z),up=function(v){return v.f
 return '<tr><td>'+f[1]+"<br><span class='note'>비교: "+f[2]+'</span></td>'+c(x)+c(z)+'<td>'+(Math.abs(s)>=2.6?'<b>'+(s>0?'앞이 나음':'뒤가 나음')+'</b>':"<span class='note'>차이 불분명</span>")+'</td></tr>'}).join('');
 $('ins').innerHTML='<ul>'+h.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ul>'+(W?"<h3>10배가 된 뒤 1년, 어떤 종목이 지수를 이겼나</h3><div class='tw'><table class='hb'><thead><tr><th>나눈 기준</th><th>앞 무리</th><th>비교 무리</th><th>판정</th></tr></thead><tbody>"+W+"</tbody></table></div><p class='note'>달성 1년 뒤 수익률에서 그 나라 지수 수익률을 뺀 값의 중앙값. 우연으로 이만한 차이가 날 확률이 1% 미만일 때만 낫다고 적는다. "+
 '같은 시기에 오른 종목이 많아 실제 확실성은 이보다 낮고, 상장폐지된 회사가 빠져 있어 전체 수치는 실제보다 좋다. 원인을 증명하는 것은 아니다.</p>':'')}
+var full={};
 function rank(id,a,key,pi,lim,min){var g=group(a,key),pl=plain(),L=Object.keys(g).map(function(k){
 var b=base(function(p){return p[pi]===k&&(pi===1||!st.sec||p[1]===st.sec)});return {k:k,n:g[k].length,b:b,a:g[k]}});
-L.sort(function(x,y){return y.n-x.n});var t=L.length?L[0].n:1,all=L.length;L=L.slice(0,lim);
+L.sort(function(x,y){return y.n-x.n});var t=L.length?L[0].n:1,all=L.length;if(!full[id])L=L.slice(0,lim);
 $(id).innerHTML="<table class='hb'><thead><tr><th>"+(pi===1?'업종':'산업')+"</th><th></th><th>개수</th><th>비율</th><th>달성까지</th><th>1년 뒤</th></tr></thead><tbody>"+
 L.map(function(o){return "<tr data-f='"+key+"' data-v='"+esc(o.k)+"'><td>"+esc(o.k)+"</td><td class='g'><i style='width:"+
 (o.n/t*100)+"%'></i></td><td>"+num(o.n)+"</td><td>"+(pl&&o.b>=min?(o.n/o.b*100).toFixed(1)+'%':'–')+"</td><td>"+
 mon(med(o.a.map(function(r){return r.mo})))+"</td><td>"+pct(fwd(o.a,'m12').m,1)+"</td></tr>"}).join('')+
-"</tbody></table>"+(all>L.length?"<p class='note'>많은 순 "+L.length+'개만 표시 (전체 '+all+'개)</p>':'')}
+"</tbody></table>"+(all>lim?"<p class='note'>"+(full[id]?'전체 '+all+'개':'많은 순 '+L.length+'개 (전체 '+all+'개)')+" <button type='button' class='chip' data-all='"+id+"' aria-expanded='"+!!full[id]+"'>"+(full[id]?'접기':'전체 '+all+'개 펼치기')+'</button></p>':'')}
 var DO=['이익 성장','흑자 전환','매출 성장','기대·재평가','실적 자료 없음'];
 function drv(id,a,key,order){var g=group(a,key),n=a.length||1,L=(order||Object.keys(g)).filter(function(k){return g[k]});
 if(!order)L.sort(function(x,y){return g[y].length-g[x].length});
@@ -334,7 +335,7 @@ return '<tr><td>'+flag(r)+"<a href='"+url(r)+"' target='_blank' rel='noopener'>"
 var nr=D.near.filter(f),o=D.out.filter(f);$('near').innerHTML=tb(nr);$('nearn').textContent=nr.length+'개';
 $('out').innerHTML=tb(o.slice(0,200),1)+(o.length>200?"<p class='note'>200개까지만 표시</p>":'');
 $('outn').textContent=Object.keys(OUT).map(function(k){var n=o.filter(function(r){return r.why===k}).length;return n?OUT[k]+' '+n+'개':''}).filter(Boolean).join(' · ')||'없음'}
-document.addEventListener('click',function(e){$('tip').style.display='none';var t=e.target.closest('[data-m],[data-j],[data-c],[data-w],[data-f],[data-s],[data-o]');if(!t||t.tagName==='svg')return;var d=t.dataset;
+document.addEventListener('click',function(e){$('tip').style.display='none';var w=e.target.closest('[data-all]');if(w){full[w.dataset.all]=!full[w.dataset.all];draw();return}var t=e.target.closest('[data-m],[data-j],[data-c],[data-w],[data-f],[data-s],[data-o]');if(!t||t.tagName==='svg')return;var d=t.dataset;
 if('m' in d){st.mk=d.m;st.sec=st.ind=st.cb='';marks();side();draw()}
 else if(d.j)jump(d.j);
 else if(d.c){st[d.c]='';if(d.c==='sp'||d.c==='val')st.val='';if(d.c==='sp')st.sp='';draw()}
