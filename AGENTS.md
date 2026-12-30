@@ -1327,6 +1327,17 @@ spliced in from its immediately-adjacent chunk on each side
 tripling prompt tokens per hit) so an answer isn't built from a slice
 truncated mid-sentence/mid-table.
 
+## Paper search sources (`src/agent/papersearch.py`, `papersources.py`)
+
+`/search_papers` = 2–3 routed backends + every `papersources.py` backend
+(Europe PMC, DOAJ, HAL, OpenAIRE, J-STAGE; CORE with `CORE_API_KEY`), owner
+2026-12-30. Merged by RRF; the extras start 3 ranks lower and pass
+`relevant()`, because they match loosely. Don't drop that filter. OSTI was
+tried and dropped (loose OR, off-topic). OpenAlex already holds most of these
+works, so a new general index adds ranking and abstracts rather than papers.
+`OPENALEX_API_KEY` is optional here; Cloud Run's shared address got 429
+without it.
+
 ## OCR backend (local worker pre-built, dormant)
 
 **Owner tried the local OCR and found the quality poor (2026-11-07)** —

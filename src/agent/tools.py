@@ -691,7 +691,8 @@ TOOL_DECLARATIONS = types.Tool(function_declarations=[
         description=(
             "Search external academic papers across multiple sources: "
             "Semantic Scholar, arXiv, OpenAlex, CrossRef, IEEE Xplore, "
-            "PubMed. The router auto-picks the best 2-3 sources based on "
+            "PubMed, plus Europe PMC, DOAJ, HAL, OpenAIRE and J-STAGE. "
+            "The router auto-picks the best 2-3 main sources based on "
             "the query domain (e.g. semiconductor/packaging → IEEE; "
             "biomedical → PubMed; ML/AI → arXiv). Each result returns "
             "url + pdf when available so the user can download directly. "

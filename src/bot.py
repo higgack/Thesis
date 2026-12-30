@@ -2389,7 +2389,7 @@ Claude 한도·오류면 Sonnet → Gemini 2.5 Pro(~₩150) 순서로 대신 작
 <b>자연어 트리거 (대화창 직접):</b>
 • 🧠 brain "삼성전기 MLCC 어때?" — 저장 자료 검색
 • 🧠 compare "리뷰/정리/통합" — 여러 자료 종합
-• 📄 papers "논문 찾아줘" — 외부 학술 6소스
+• 📄 papers "논문 찾아줘" — 외부 학술 11소스
 • ⚖️ patents "특허 알려줘" — EPO 글로벌
 • 🇰🇷 company_patents "삼성전기 특허" — KIPRIS
 • 🌐 web "웹/구글/인터넷" — Gemini Grounding
@@ -2562,8 +2562,8 @@ yt-dlp 가 깨져있던 동안 stub 으로 학습된 YouTube 자료를 찾아
 • digest 패널티 0.7 + 30일 recency + 5건 quota
 
 <b>/search_papers &lt;키워드&gt;</b>
-6소스 라우팅 (S2 / arXiv / OpenAlex / CrossRef / IEEE / PubMed). 도메인
-키워드 (semiconductor / LLM / cancer) 에 따라 2-3 백엔드 병렬 + dedupe.
+6소스 라우팅 (S2 / arXiv / OpenAlex / CrossRef / IEEE / PubMed) 에서
+2-3곳 + 추가 5곳 (Europe PMC / DOAJ / HAL / OpenAIRE / J-STAGE) 병렬.
 결과에 한국어 번역 + OA 배지 + 🏛️ 소속 + 🏷️ concepts + 인용 N회.
 
 <b>/search_patents &lt;키워드&gt;</b>
@@ -3282,14 +3282,16 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 _PAPERS_GUIDE_TEXT = """<b>📘 논문 명령어 상세 가이드</b>
 
 3가지 명령어. 6개 백엔드 (S2/arXiv/OpenAlex/CrossRef/IEEE/PubMed) 자동
-라우팅 + OpenAlex 단일 백엔드 기반 advanced/stats.
+라우팅 + 항상 함께 찾는 5곳 (Europe PMC/DOAJ/HAL/OpenAIRE/J-STAGE),
+advanced/stats 는 OpenAlex 단일 백엔드.
 
 ━━━━━━━━━━━━━━━━━━━━━━
 
 <b>1) /search_papers &lt;키워드&gt;</b>
 다중 소스 free-text 검색. 쿼리 도메인 키워드 (semiconductor /
 packaging / hybrid bonding / LLM / cancer 등) 에 따라 최적 백엔드
-2-3개 자동 선택 + 병렬 호출 + dedupe.
+2-3개 자동 선택 + 추가 5곳 병렬 호출. 여러 곳에서 나온 논문이 위로
+오고, 빈 초록·PDF 는 다른 소스 값으로 채움.
 
 결과 (최대 15편) 에 한국어 번역 + 풍부한 메타데이터:
 • (년도) · 🔓 OA · 논문 type
@@ -3299,7 +3301,7 @@ packaging / hybrid bonding / LLM / cancer 등) 에 따라 최적 백엔드
 • abstract 900자 + PDF/DOI/URL 링크
 
 OA / institution / concept / referenced_count 는 OpenAlex 행에만
-표시됨 (다른 5개 소스는 해당 정보 없음 → 자동 skip).
+표시됨 (다른 소스는 해당 정보 없음 → 자동 skip).
 
 ━━━━━━━━━━━━━━━━━━━━━━
 
@@ -3358,14 +3360,14 @@ OpenAlex 에서 최대 1000편 가져와 통계 집계. 약 20~30초 소요.
 ━━━━━━━━━━━━━━━━━━━━━━
 
 <b>비용 / 한도</b>
-• OpenAlex: 무료, no key (polite UA 만 권장 — .env 의
-  OPENALEX_MAILTO 가 자동 부착됨). 일일 요청 한도 사실상 무제한.
-  - /search_papers 1회 = 1~3 백엔드 콜
+• OpenAlex: 무료. .env 의 OPENALEX_API_KEY (무료 발급) 를 넣으면
+  하루 한도 ↑, OPENALEX_MAILTO 는 자동 부착.
+  - /search_papers 1회 = 최대 8~9 백엔드 콜 (모두 무료)
   - /paper_stats 1회 = OpenAlex 2 페이지 (400편)
 • 번역: Claude 구독 ₩0 (안 되면 Flash-Lite, 검색당 ~₩5-7)
 • keywords view: Claude 구독 ₩0 (안 되면 Gemini ~₩3-5)
-• 다른 5개 백엔드 (S2/arXiv/CrossRef/IEEE/PubMed): 키 있을 때
-  자동 fan-out, 없으면 skip — /search_papers 만 사용
+• 나머지 백엔드: IEEE · CORE 는 키 있을 때만 (IEEE_API_KEY ·
+  CORE_API_KEY), 그 외는 키 없이 — /search_papers 만 사용
 
 ━━━━━━━━━━━━━━━━━━━━━━
 
@@ -3376,7 +3378,7 @@ OpenAlex 에서 최대 1000편 가져와 통계 집계. 약 20~30초 소요.
 • /patent_stats    ↔ /paper_stats            (400건 bulk + 5 view)
 
 차이:
-• 특허는 EPO OPS 단일 + KIPRIS, 논문은 6 백엔드 + OpenAlex
+• 특허는 EPO OPS 단일 + KIPRIS, 논문은 11 백엔드
 • 논문 stats 는 OA share / citation distribution 추가
 • 논문 network 는 공저자 (보통 3-10인) 가 풍부
 
@@ -7079,8 +7081,8 @@ def _format_papers_text(query: str, results: list[dict]) -> str:
                 f"검색어를 좁히거나 영문 키워드로 시도하면 결과 ↑.")
     out = [
         f"📄 <b>논문 검색 결과 — '{_html.escape(query)}'</b>",
-        f"<i>{len(results)}건 · 6소스 라우팅 (S2 / arXiv / OpenAlex / "
-        f"CrossRef / IEEE / PubMed)</i>",
+        f"<i>{len(results)}건 · 이번에 결과를 준 곳: "
+        f"{', '.join(dict.fromkeys(p['source'] for p in results if p.get('source')))}</i>",
     ]
     for i, p in enumerate(results, 1):
         title_src = (p.get("title_ko") or p.get("title") or "(제목 없음)")

@@ -7,11 +7,12 @@ Backends:
   • CrossRef               — DOI registry, all publishers (no key)
   • IEEE Xplore            — engineering / semiconductor (needs IEEE_API_KEY)
   • PubMed                 — biomedical / clinical (NCBI E-utilities, no key)
+  • Europe PMC · DOAJ · HAL · OpenAIRE · J-STAGE · CORE — papersources.py
 
 The `search()` entry point inspects the query, picks the best 1-3
-backends for that domain, and merges results in parallel. Falls back
-to a broad multi-source fan-out when no strong domain signal is
-present.
+backends for that domain, runs them together with every papersources.py
+backend, and merges by rank (RRF). Falls back to a broad multi-source
+fan-out when no strong domain signal is present.
 
 Every result carries `url` (landing page) and `pdf` (direct PDF
 download URL when known) so the bot can render clickable source
@@ -26,6 +27,8 @@ from urllib.parse import quote
 
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
+
+from . import papersources
 
 log = logging.getLogger(__name__)
 
@@ -190,7 +193,10 @@ async def _arxiv(query: str, limit: int) -> list[dict]:
     submittedDate desc which buried domain-specific matches under
     irrelevant newest-of-the-day papers."""
     params = {
-        "search_query": f"all:{query}",
+        # one all: per word — "all:a b c" ORs the rest and "remote work
+        # productivity" came back as remote-sensing papers (2026-12-30)
+        "search_query": " AND ".join(
+            f"all:{w}" for w in papersources._terms(query)) or f"all:{query}",
         "start": 0,
         "max_results": limit,
         # No sortBy/sortOrder → arXiv returns by relevance, which is
@@ -240,6 +246,7 @@ async def _openalex(query: str, limit: int) -> list[dict]:
     params = {
         "search": query,
         "per-page": min(limit, 25),
+        **_openalex_key(),
     }
     mailto = os.getenv("OPENALEX_MAILTO", "").strip()
     ua = f"SecondBrainBot/1.0 (mailto:{mailto})" if mailto else "SecondBrainBot/1.0"
@@ -249,6 +256,13 @@ async def _openalex(query: str, limit: int) -> list[dict]:
         r.raise_for_status()
     out = [_openalex_to_unified(w) for w in r.json().get("results", [])]
     return [row for row in out if row]
+
+
+def _openalex_key() -> dict[str, str]:
+    """Free key from openalex.org/settings/api; without one a busy shared
+    cloud address gets 429 (seen on Cloud Run 2026-12-30)."""
+    key = os.getenv("OPENALEX_API_KEY", "").strip()
+    return {"api_key": key} if key else {}
 
 
 def _openalex_to_unified(w: dict) -> dict | None:
@@ -486,59 +500,55 @@ _BACKENDS = {
 # Merge + dedup
 # ---------------------------------------------------------------------------
 
-_TITLE_NORMALIZE_RE = re.compile(r"[^a-z0-9]+")
+_TITLE_NORMALIZE_RE = re.compile(r"[\W_]+")  # keeps 한글/日本語 titles
 
 
 def _normalize_title(title: str) -> str:
     return _TITLE_NORMALIZE_RE.sub(" ", (title or "").lower()).strip()
 
 
-def _merge_dedup(per_backend: list[list[dict]], limit: int) -> list[dict]:
-    """Interleave results from each backend (round-robin) so we get
-    diversity in the top-N instead of one backend dominating; dedup by
-    DOI then by normalized title. Promote rows with PDF links over
-    landing-page-only rows when titles match."""
-    seen_doi: set[str] = set()
-    seen_title: set[str] = set()
+_RRF_K = 60
+_EXTRA_OFFSET = 3  # an extra source's #1 ranks like a routed source's #4
+
+
+def _merge_dedup(per_backend: list[list[dict]], limit: int,
+                 primary: int | None = None) -> list[dict]:
+    """Merge by Reciprocal Rank Fusion: a paper several backends return
+    rises, a single hit keeps its own rank. Same paper = same DOI or same
+    normalized title; blanks (abstract, PDF, citations …) are filled from
+    the duplicate. The first `primary` lists are the routed backends; later
+    ones start `_EXTRA_OFFSET` ranks lower so they add, not displace."""
+    if primary is None:
+        primary = len(per_backend)
+    by_key: dict[str, dict] = {}
+    scores: dict[int, float] = {}
     merged: list[dict] = []
-    idx = 0
-    while len(merged) < limit and any(idx < len(b) for b in per_backend):
-        for backend_rows in per_backend:
-            if idx >= len(backend_rows):
-                continue
-            row = backend_rows[idx]
+    for bi, rows in enumerate(per_backend):
+        offset = 0 if bi < primary else _EXTRA_OFFSET
+        counted: set[int] = set()
+        for rank, row in enumerate(rows, 1):
             title = row.get("title") or ""
             if not title:
                 continue
-            tnorm = _normalize_title(title)
             doi = (row.get("doi") or "").lower()
-            if doi and doi in seen_doi:
-                # Same paper already merged — prefer the row with a PDF
-                # link by patching the existing entry.
-                if row.get("pdf"):
-                    for existing in merged:
-                        if (existing.get("doi") or "").lower() == doi:
-                            if not existing.get("pdf"):
-                                existing["pdf"] = row["pdf"]
-                            break
-                continue
-            if tnorm and tnorm in seen_title:
-                if row.get("pdf"):
-                    for existing in merged:
-                        if _normalize_title(existing.get("title") or "") == tnorm:
-                            if not existing.get("pdf"):
-                                existing["pdf"] = row["pdf"]
-                            break
-                continue
-            if doi:
-                seen_doi.add(doi)
-            if tnorm:
-                seen_title.add(tnorm)
-            merged.append(row)
-            if len(merged) >= limit:
-                break
-        idx += 1
-    return merged
+            keys = [k for k in (doi and f"doi:{doi}",
+                                f"t:{_normalize_title(title)}") if k != "t:" and k]
+            hit = next((by_key[k] for k in keys if k in by_key), None)
+            if hit is None:
+                hit = dict(row)
+                merged.append(hit)
+                scores[id(hit)] = 0.0
+            else:
+                for f, v in row.items():
+                    if v and not hit.get(f):
+                        hit[f] = v
+            if id(hit) not in counted:
+                counted.add(id(hit))
+                scores[id(hit)] += 1 / (_RRF_K + rank + offset)
+            for k in keys:
+                by_key[k] = hit
+    merged.sort(key=lambda r: -scores[id(r)])  # stable: ties keep order
+    return merged[:limit]
 
 
 # ---------------------------------------------------------------------------
@@ -549,28 +559,34 @@ async def search(query: str, limit: int = 15) -> list[dict]:
     """Smart-routed multi-source search.
 
     Picks 2-3 backends based on the query domain and runs them in
-    parallel. Merges results round-robin and dedups by DOI / title.
+    parallel with every extra source (papersources.py, 12s each so a
+    slow one can't hold the answer). Merges by rank, dedups by DOI / title.
     On total failure (every backend errored or returned empty), falls
     back to a final arXiv attempt so the user gets *something*."""
     backends = _route_backends(query)
     # Cap parallel fan-out at 3 to keep the agent turn snappy.
     selected = backends[:3]
-    # Each backend gets up to `limit` so round-robin can fill the
-    # final list even if one source dominates relevance.
+    extra = papersources.active()
+    # Each backend gets up to `limit` so the merge can fill the final
+    # list even if one source dominates relevance.
     coros = [_BACKENDS[name](query, limit) for name in selected]
+    coros += [asyncio.wait_for(papersources.search_one(fn, query, limit), 12)
+              for fn in extra.values()]
     settled = await asyncio.gather(*coros, return_exceptions=True)
     per_backend: list[list[dict]] = []
-    for name, result in zip(selected, settled):
+    primary = 0
+    for i, (name, result) in enumerate(zip([*selected, *extra], settled)):
         if isinstance(result, Exception):
             log.warning("paper_search backend %s failed (%s)",
                         name, type(result).__name__)
             continue
         if result:
-            per_backend.append(result)
+            per_backend.append([_empty(r, r["source"]) for r in result])
+            primary += i < len(selected)
         else:
             log.info("paper_search backend %s returned empty", name)
 
-    merged = _merge_dedup(per_backend, limit)
+    merged = _merge_dedup(per_backend, limit, primary)
     if merged:
         return merged
 
@@ -653,7 +669,8 @@ async def search_advanced(query: str, limit: int = 15,
     )
     if not (query.strip() or filters):
         return []
-    params: dict[str, str] = {"per-page": str(min(max(limit, 1), 50))}
+    params: dict[str, str] = {"per-page": str(min(max(limit, 1), 50)),
+                              **_openalex_key()}
     if query.strip():
         params["search"] = query.strip()
     if filters:
@@ -721,6 +738,7 @@ async def _openalex_bulk(query: str, max_count: int = 400,
         params: dict[str, str] = {
             "per-page": str(per_page),
             "page": str(page),
+            **_openalex_key(),
         }
         if query.strip():
             params["search"] = query.strip()
