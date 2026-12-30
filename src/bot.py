@@ -14119,6 +14119,9 @@ async def _wiki_dupes_once(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     /wiki_dedup ai looks again."""
     from .agent import wiki_dupes
     if wiki_dupes.PATH.exists():
+        note = await asyncio.to_thread(wiki_dupes.auto_report)
+        if note:
+            await ctx.bot.send_message(config.TELEGRAM_OWNER_ID, note)
         return
     try:
         found = await wiki_dupes.find()
@@ -16366,7 +16369,7 @@ def main():
         # data/wiki_links_fixed.json records it). See wiki.fix_links_once.
         app.job_queue.run_once(_wiki_link_fix_once, when=90,
                                name="wiki_link_fix_once", job_kwargs=_RUN_LATE)
-        app.job_queue.run_once(_wiki_dupes_once, when=900,
+        app.job_queue.run_once(_wiki_dupes_once, when=60,
                                name="wiki_dupes_once", job_kwargs=_RUN_LATE)
         # Hourly: check yt-dlp health (24h rolling failure rate). If
         # rate ≥ 70% over ≥ 5 attempts, fire an actionable alert.
@@ -16570,6 +16573,14 @@ def main():
     # all, with nothing in the logs to say why (2026-08-20). Serialising
     # them removes the self-inflicted contention, and the handlers below
     # now report failures loudly instead of swallowing them.
+    # The owner-approved topic merges come first: the sweep below applies
+    # their KG side, and no wiki batch can run before run_polling().
+    try:
+        from .agent import wiki_dupes
+        wiki_dupes.merge_approved()
+    except Exception:
+        log.exception("approved wiki merges failed")
+
     def _kg_boot_maintenance():
         from .store import kg as _kg
         for label, fn in (("purge_junk", _kg.purge_junk),

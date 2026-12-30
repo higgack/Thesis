@@ -10,6 +10,7 @@ becomes one entity in the KG. "no" is remembered and not proposed again.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -186,6 +187,50 @@ def approve(picks: list[tuple[int, bool]]) -> dict:
         p["done"] = 1
         wiki._atomic_write_json(PATH, d)
     return res
+
+
+# The 86 pairs sent on 2026-12-30. The owner read that list and said to merge
+# them all without a command, except 42 (GS is also Korea's GS holding).
+_APPROVED = "888c6f74f9d431c099e2632519dcd763a98884c4"
+
+
+def merge_approved() -> None:
+    """One-off at boot, before the KG sweep and before the bot takes work (no
+    wiki batch can run yet). Merges only if the stored list is still the one
+    the owner read; `auto` in the file = done, `auto_told` = reported."""
+    d = _load()
+    if "auto" in d or not d["pairs"]:
+        return
+    seen = "".join("".join(f"{p['keep']}|{p['absorb']};".split())
+                   for p in d["pairs"]).lower()
+    same = hashlib.sha1(seen.encode()).hexdigest() == _APPROVED
+    res = {"ok": [], "bad": []}
+    if same:
+        res = approve([(i, False) for i in range(1, len(d["pairs"]) + 1)
+                       if i != 42])
+        reject([(42, False)])
+    d = _load()
+    d["auto"] = {"same": same, "ok": sum(p["done"] for p in d["pairs"]) - 1
+                 if same else 0, "bad": res["bad"]}
+    wiki._atomic_write_json(PATH, d)
+    log.info("wiki dupes: approved list merged: %s", d["auto"])
+
+
+def auto_report() -> str:
+    """What merge_approved() did, once; "" = nothing to say."""
+    d = _load()
+    if "auto" not in d or d.get("auto_told"):
+        return ""
+    d["auto_told"] = 1
+    wiki._atomic_write_json(PATH, d)
+    a = d["auto"]
+    if not a["same"]:
+        return ("⚠️ 토픽 후보 목록이 승인한 것과 달라서 아무것도 안 합쳤어. "
+                "/wiki_dedup list")
+    return "\n".join(
+        [f"✅ 같은 회사 토픽 {a['ok']}쌍 합침 (골드만삭스·GS는 따로 둠)",
+         "흡수된 문서 내용은 매시 정각 배치부터 차례로 들어가."]
+        + [f"⚠️ {x}" for x in a["bad"]])
 
 
 def reject(picks: list[tuple[int, bool]]) -> int:
