@@ -225,7 +225,7 @@ def _lab_html_body() -> str:
     title = "🧪 언급 신호 실험"
     head = ("<p class='help'>stock 쪽 알파랩이 아래 언급 신호로 돌린 실험. "
             "이 캠페인 결과는 여기에만 보여. 진짜 결과표는 📝 마일스톤 리포트 — "
-            "데이터가 28일 늘 때 번호가 오르고, 그 전엔 같은 번호를 매일 덮어써. "
+            "데이터가 28일 늘 때 번호가 오르고, 그 전엔 돌 때마다 같은 번호를 덮어써. "
             f"{_STRAT_NOTE}</p>")
     if not d.get("connected"):
         return _fold(title, _esc(d.get("reason", "")), head

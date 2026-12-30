@@ -951,8 +951,8 @@ async def load_youtube(video_id: str, url: str, *, free_only: bool = False,
         return title, "", description
 
     # Final fallback: no captions anywhere (the common reason a video lands
-    # here) → download the audio and let Gemini transcribe it on ANSWER_MODEL
-    # (flash) so the resulting note matches normal note quality. Fully
+    # here) → download the audio and let Gemini transcribe it on
+    # YOUTUBE_STT_MODEL (Flash-Lite since 2026-12-30, owner: cost). Fully
     # guarded: any failure (cap, bot-walled download, no ffmpeg) falls back
     # to the empty-body path below. Only fires when both caption fetchers
     # missed, so it adds zero cost to the ~90% of videos that have captions.
@@ -961,7 +961,7 @@ async def load_youtube(video_id: str, url: str, *, free_only: bool = False,
         audio, amime = await _fetch_youtube_audio(video_id)
         if audio:
             tx = await transcribe_audio_async(
-                audio, mime_type=amime, model=_cfg.ANSWER_MODEL,
+                audio, mime_type=amime, model=_cfg.YOUTUBE_STT_MODEL,
                 max_tokens=32768, purpose="yt_transcribe")
             if tx and tx.strip():
                 log.info("youtube: Gemini audio transcription ok for %s "
@@ -1621,7 +1621,7 @@ def _transcribe_audio_raw(audio_bytes: bytes, mime_type: str = "audio/ogg",
     limit is ~20MB; longer recordings should be split client-side.
 
     model/max_tokens/purpose let callers override the default (e.g. the
-    YouTube fallback transcribes on ANSWER_MODEL/flash for note-grade
+    YouTube fallback passes YOUTUBE_STT_MODEL and a longer output for note-grade
     quality with a higher output cap)."""
     # Enforce the inline limit HERE too (belt + suspenders with
     # pipeline.ingest_audio): base64-building a >20MB request inflates
@@ -1684,7 +1684,7 @@ def _transcribe_youtube_url_raw(video_id: str) -> str:
     except Exception:
         return ""
     client = config.make_genai_client()
-    model = config.ANSWER_MODEL
+    model = config.YOUTUBE_STT_MODEL
     url = f"https://www.youtube.com/watch?v={video_id}"
     prompt = (
         "이 영상의 음성을 그대로 받아쓰기 하세요. 화자가 여럿이면 단락으로 "
@@ -2356,7 +2356,7 @@ async def load_hwp_async(path: Path) -> tuple[str, str, str | None]:
 # ---- transcription cache (2026-12-23) --------------------------------
 # The same voice note / video / YouTube link reaches transcription more
 # than once: notes AND RAG for one post, a 🔁 retry, a re-forward. Each
-# repeat paid Gemini again (YouTube: flash, up to 32k output tokens).
+# repeat paid Gemini again (YouTube: up to 32k output tokens).
 # Results go into meta.db's ocr_cache (text keyed by a hash; prefixes keep
 # kinds apart). Empty / partial results are never cached.
 def _tx_cache(key: str, fn):
@@ -2397,7 +2397,7 @@ def _transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg",
 
 def _transcribe_youtube_url(video_id: str) -> str:
     from .. import config
-    return _tx_cache(f"yt:{config.ANSWER_MODEL}:{video_id}",
+    return _tx_cache(f"yt:{config.YOUTUBE_STT_MODEL}:{video_id}",
                      lambda: _transcribe_youtube_url_raw(video_id))
 
 

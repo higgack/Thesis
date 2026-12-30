@@ -2576,7 +2576,7 @@ Gemini Grounding 라이브 구글 검색. 한국어 3-7 bullet + [도메인] 출
 
 <b>/ingest_url &lt;URL&gt;</b>
 URL 영구 학습 — fetch → 청크 → 요약 → 임베딩 → Obsidian. 일반 웹 ·
-arXiv · YouTube 자막(IP 차단 시 Gemini가 URL로 직접 받아쓰기, 유료) · Jina readability. 차단: LinkedIn/FB/IG/주요 paywall.
+arXiv · YouTube 자막(IP 차단 시 Gemini Flash-Lite가 URL로 직접 받아쓰기, 유료) · Jina readability. 차단: LinkedIn/FB/IG/주요 paywall.
 claude.ai 아티팩트·대화는 로그인 전용 → 브라우저 인쇄(Ctrl+P)→PDF로 보내기.
 네이버 블로그는 PostView 엔드포인트로 본문 추출(차단 면제).
 글 본문에 다른 링크가 있으면 학습 직후 각 링크의 제목·요약 미리보기와
@@ -2921,7 +2921,7 @@ KIND IR자료실(kind.krx.co.kr)은 클라우드 IP를 막아서(403) <b>집 PC<
 • <b>/ir</b> 대기·완료·실패 건수 · <b>/ir now</b> 18:00을 기다리지 않고 바로 학습(💰)
 • 실패는 다음 날 다시, 3번 실패하면 중단(data/ir_inbox/failed/)
 • 같은 PC가 IR자료실 <b>목록</b>(회사·날짜)도 올림(처음 한 번은 2018년까지 거슬러) →
-  🧪 Alpha ⑧ 「IR 이후 주가」: IR 한 종목 vs 같은 날 IR 없던 IR 기업(₩0, Stock이 매일 계산)
+  🧪 Alpha ⑧ 「IR 이후 주가」: IR 한 종목 vs 같은 날 IR 없던 IR 기업(₩0, 계산은 Stock)
 
 <b>🔟 18. 텐배거 (구독 클로드 ₩0 · 백업 Gemini 유료)</b>
 최근 10년 안에 저점에서 <b>10배 이상</b> 오른 미국·한국·일본·대만·중국·홍콩 상장 종목.

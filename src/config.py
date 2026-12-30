@@ -101,6 +101,9 @@ YT_COOKIES_FILE = os.getenv("YT_COOKIES_FILE", "").strip() or str(
 SUMMARY_MODEL = os.getenv("SUMMARY_MODEL", "gemini-2.5-flash-lite")
 ANSWER_MODEL = os.getenv("ANSWER_MODEL", "gemini-2.5-flash")
 DEEP_MODEL = os.getenv("DEEP_MODEL", "gemini-2.5-pro")
+# YouTube videos without captions: speech to text on Flash-Lite (owner
+# 2026-12-30, cost; was ANSWER_MODEL). Set to gemini-2.5-flash to go back.
+YOUTUBE_STT_MODEL = os.getenv("YOUTUBE_STT_MODEL", SUMMARY_MODEL)
 EMBED_MODEL = os.getenv("EMBED_MODEL", "gemini-embedding-001")
 
 # Chunk size in tokens. 1000 (was 700 → 400) reduces total chunks by
