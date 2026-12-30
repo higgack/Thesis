@@ -760,6 +760,7 @@ def _page(token: str) -> str:
             ("", "🧠 Archive"), ("kg/", "🕸 KG"), ("wiki/", "📚 Wiki"),
             ("notes/", "📒 Note"), ("links/", "🔖 Links"),
             ("universe/", "🌌 Universe"), ("tenbagger/", "🔟 텐배거"),
+            ("compass/", "🧭 논문나침반"),
             ("commands/", "📋 Commands")))
 
     # 신규 = first seen inside the 35-day sparkline window.

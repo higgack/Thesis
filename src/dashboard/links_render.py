@@ -456,7 +456,7 @@ def _page(token: str) -> str:
         f"<a class='nav' href='/{t}/{p}'>{label}</a>" for p, label in (
             ("", "🧠 Archive"), ("kg/", "🕸 KG"), ("wiki/", "📚 Wiki"),
             ("notes/", "📒 Note"), ("alpha/", "🧪 Alpha"), ("universe/", "🌌 Universe"),
-            ("tenbagger/", "🔟 텐배거"),
+            ("tenbagger/", "🔟 텐배거"), ("compass/", "🧭 논문나침반"),
             ("commands/", "📋 Commands")))
     kinds = "".join(
         f"<button class='fbtn' data-v='{k}'>{_esc(v)}</button>"

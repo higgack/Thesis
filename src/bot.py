@@ -2223,6 +2223,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 🧪 알파랩(/alpha) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/alpha/
 🌌 유니버스 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/universe/
 🔟 텐배거(/tenbagger) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/tenbagger/
+🧭 논문나침반 /compass
 
 <b>【2. 명령어】</b>
 
@@ -2275,7 +2276,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 ℹ️ <b>기타</b>: /start · /help 📖/guide_lookup(상세)
 
-<b>【3. 핵심】</b> 자료→요약·임베딩·Obsidian · 메모리 7턴
+<b>【3. 핵심】</b> 자료→요약·임베딩·Obsidian·메모리 7턴
 
 <b>【4. 자연어 트리거】</b>
 🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)·가이던스·차트
@@ -2294,7 +2295,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
 <b>【8. Retry】</b> 자동1회→/failed(🔁3회후폐기) · in_flight→자동재개
 
-<b>【9. 문제해결】</b> 막힘→/queue_panic · CPU과부하→자동"""
+<b>【9. 문제해결】</b> 막힘→/queue_panic"""
 
 
 # Detailed multi-section guide for the patent suite. Kept separate
@@ -2941,6 +2942,13 @@ KIND IR자료실(kind.krx.co.kr)은 클라우드 IP를 막아서(403) <b>집 PC<
 • <b>정식 상장 뒤 가격만</b> 셈(미국 장외·코넥스·대만 흥궤 시절 제외. 일본·홍콩은 확인 자료 없음)
 • 저점 시총은 <b>그때 주식 수</b>로 계산. 10배까지 주식 수가 50% 넘게 늘면 「증자 많음」, <b>증자 많은 종목 빼기</b>로 제외
 • 지금 상장된 종목만 있어 달성 뒤 성과는 실제보다 좋게 보인다
+
+<b>🧭 19. 논문나침반 (Gemini 유료, 앱 전체 하루 3,000원까지)</b>
+연구 질문을 넣으면 조사 계획을 세우고, 승인하면 논문·특허를 찾아 주장마다 원문 문장을 붙여 점검한다.
+• <b>/compass</b> 대시보드 주소 · <b>/compass &lt;질문&gt;</b> 질문을 채운 화면 링크
+• 대시보드 🧭 논문나침반은 공모전 앱 「근거나침반」을 그대로 보여 줌 → 앱을 새로 올리면 여기도 바로 바뀜
+• 하루 5회(접속 주소별), 결과는 24시간 뒤 삭제 → 워드·엑셀·BibTeX로 받아 둘 것
+• 내 RAG에 쌓인 자료는 쓰지 않음(공개 자료만). 미공개 연구나 회사 자료는 넣지 말 것
 """
 
 
@@ -3307,6 +3315,7 @@ packaging / hybrid bonding / LLM / cancer 등) 에 따라 최적 백엔드
 그 밖의 이름: openalex · arxiv · s2 · crossref · pubmed
 (ieee · core 는 .env 에 키가 있을 때만)
 영문 키워드 권장 — 한글은 대부분 OpenAlex 에서만 나옴.
+질문에 대한 답과 근거 문장까지 필요하면 <b>/compass &lt;질문&gt;</b> (🧭 논문나침반).
 
 결과 (최대 15편) 에 한국어 번역 + 풍부한 메타데이터:
 • (년도) · 🔓 OA · 논문 type
@@ -16124,6 +16133,12 @@ def main():
         _ten_job.register(app)
     except Exception:
         log.exception("tenbagger handler registration failed (non-fatal)")
+    # 🧭 논문나침반: /compass → the dashboard page that frames the app.
+    try:
+        from .analysis import compass_tg as _compass_tg
+        _compass_tg.register(app)
+    except Exception:
+        log.exception("compass handler registration failed (non-fatal)")
     # 🎤 KIND IR: PDFs the owner's PC uploads → 18:00 note(IR) + RAG.
     try:
         from .ir import telegram as _ir_tg

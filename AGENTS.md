@@ -1127,6 +1127,19 @@ TW, CN, HK added the same day — `tenbagger.MARKETS`), on their own page right 
 - Request shapes come from the Stock repo (and AkShare for Eastmoney), but
   Stock's files are not read: they live outside this container.
 
+## 🧭 논문나침반 (`src/dashboard/compass_render.py`, `src/analysis/compass_tg.py`, 2026-12-31)
+
+Owner request: use the contest app 「근거나침반」 here too, right after 🔟
+텐배거 in every nav, always the same version as the contest site.
+- The page only FRAMES the Cloud Run site (`config.COMPASS_URL`). That is what
+  keeps the two identical: one app, one upload. Don't copy the app's code in
+  here, and don't publish it in this repo (public, contest still running)
+  without the owner's OK.
+- The app must stay frameable: no `frame-ancestors` / `X-Frame-Options`
+  there (a test in the app checks it).
+- `/compass <질문>` only builds a link (`#ask=`): the owner approves the plan
+  on the web page. Stock data never goes into it.
+
 ## 🎤 KIND IR → 노트「IR」+ RAG (`src/ir/`, 2026-12-20)
 
 Owner request: every KIND IR자료실 PDF, from 2026-12-21, learned daily

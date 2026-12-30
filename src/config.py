@@ -185,3 +185,8 @@ WIKI_PARALLEL = int(os.getenv("WIKI_PARALLEL", "3"))
 # many ₩, the batch BLOCKS for the rest of the KST day and fires an
 # actionable alert; queued docs resume next day. 0 = no cap.
 WIKI_DAILY_BUDGET_KRW = float(os.getenv("WIKI_DAILY_BUDGET_KRW", "2000"))
+
+# 🧭 논문나침반: the contest web app (Cloud Run). The dashboard page frames
+# this address, so it always shows the version that is live there.
+COMPASS_URL = (os.getenv("COMPASS_URL", "").strip().rstrip("/")
+               or "https://evidence-compass-vsdyagq2kq-uc.a.run.app")

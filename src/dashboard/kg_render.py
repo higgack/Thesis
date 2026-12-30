@@ -763,6 +763,7 @@ def render_kg(token: str) -> int:
         f"<a class='nav' href='/{_esc(token)}/alpha/'>🧪 Alpha</a> "
         f"<a class='nav' href='/{_esc(token)}/universe/'>🌌 Universe</a> "
         f"<a class='nav' href='/{_esc(token)}/tenbagger/'>🔟 텐배거</a> "
+        f"<a class='nav' href='/{_esc(token)}/compass/'>🧭 논문나침반</a> "
         f"<a class='nav' href='/{_esc(token)}/commands/'>📋 Commands</a> "
         "<a class='nav' href='https://echodiary-eng.vercel.app/' "
         "target='_blank' rel='noopener'>📅 Daily</a>"

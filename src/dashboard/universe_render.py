@@ -546,6 +546,7 @@ g.sel .lk.hot{opacity:.95}
   <a class="nav" href="/%(tok)s/links/">🔖 Links</a>
   <a class="nav" href="/%(tok)s/alpha/">🧪 Alpha</a>
   <a class="nav" href="/%(tok)s/tenbagger/">🔟 텐배거</a>
+  <a class="nav" href="/%(tok)s/compass/">🧭 논문나침반</a>
   <a class="nav" href="/%(tok)s/commands/">📋 Commands</a>
   <a class="nav" href="https://echodiary-eng.vercel.app/" target="_blank" rel="noopener">📅 Daily</a>
   <a class="nav" href="https://www.teumjournal.com/" target="_blank" rel="noopener">📰 Teum</a>

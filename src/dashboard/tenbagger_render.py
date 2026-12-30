@@ -470,7 +470,8 @@ def _page(token: str, d: dict | None) -> str:
         f"<a class='nav' href='/{t}/{p}'>{label}</a>" for p, label in (
             ("", "🧠 Archive"), ("kg/", "🕸 KG"), ("wiki/", "📚 Wiki"),
             ("notes/", "📒 Note"), ("links/", "🔖 Links"), ("alpha/", "🧪 Alpha"),
-            ("universe/", "🌌 Universe"), ("commands/", "📋 Commands")))
+            ("universe/", "🌌 Universe"), ("compass/", "🧭 논문나침반"),
+            ("commands/", "📋 Commands")))
     head = (
         "<!DOCTYPE html><html lang='ko'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
