@@ -1549,8 +1549,8 @@ logs/rm/exec/inspect <CONTAINER>` uses full name:
 ## Cost defaults (don't change without asking)
 
 `SUMMARY_MODEL=gemini-2.5-flash-lite` · `ANSWER_MODEL=gemini-2.5-flash` ·
-`YOUTUBE_STT_MODEL` = SUMMARY_MODEL (owner 2026-12-30; was flash. Uploaded
-video files stay on flash: they need the picture read too) ·
+`YOUTUBE_STT_MODEL` = ANSWER_MODEL (Flash-Lite was tried 2026-12-30 and
+undone the same day, owner: quality; don't re-propose it) ·
 `DEEP_MODEL=gemini-2.5-pro` · `EMBED_MODEL=gemini-embedding-001` (1536-dim
 truncation since 2026-10-21, see Retrieval) ·
 `EMBED_BACKEND=gemini` (BGE-M3 path disabled — CPU bottleneck caused

@@ -952,7 +952,7 @@ async def load_youtube(video_id: str, url: str, *, free_only: bool = False,
 
     # Final fallback: no captions anywhere (the common reason a video lands
     # here) → download the audio and let Gemini transcribe it on
-    # YOUTUBE_STT_MODEL (Flash-Lite since 2026-12-30, owner: cost). Fully
+    # YOUTUBE_STT_MODEL (flash, for note-grade quality). Fully
     # guarded: any failure (cap, bot-walled download, no ffmpeg) falls back
     # to the empty-body path below. Only fires when both caption fetchers
     # missed, so it adds zero cost to the ~90% of videos that have captions.
