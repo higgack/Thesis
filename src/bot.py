@@ -2808,6 +2808,7 @@ RAG는 질문마다 처음부터 검색·재조립 → 축적이 없음. LLM Wik
 • <b>/wiki_drain [한도=20000]</b> 임시 예산 올려서 큐 최대 소진(끝나면 즉시 ₩1000 복귀)
 • <b>/wiki_split &lt;토픽&gt;</b> 합쳐진 페이지 해체 → 개별 회사 페이지로 재분배(₩0, 다음 배치에 머지)
 • <b>/wiki_dedup [merge A :: B | merge_all]</b> 유사 중복 감지 — 개별/전체 병합, merge 여러 줄 붙여넣기=배치
+• <b>/wiki_dedup ai</b> 이름만 다른 같은 회사(인텔·INTC) 찾기 → <b>ok 1 3-5</b> 합치기 · <b>ok 2r</b> 반대 이름으로 · <b>no 4</b> 다른 회사 · <b>list</b> 다시 보기. 지식그래프도 같이 합쳐지고 되돌릴 수 없음
 • <b>/wiki_prune → /wiki_prune_confirm</b> 정체 단일소스(1소스·30일+) 대량 정리 — 이름만 LLM 분류(~₩20)해 일반개념·노이즈(철학/차트/웹3류)만 삭제 후보로 제시, 기업·고유명사는 보존. 목록 확인 후 confirm으로 일괄 영구 삭제(재생성 차단, 10분 유효)
 • <b>/wiki_prune keep_all</b> 삭제 없이 현재 정체 전부 '보존 확정'(₩0) — lint 정체 목록에서 영구 제외, 새로 정체되는 토픽만 계속 표시. 해제는 data/wiki_lint_ack.json 수동 편집
 • <b>/wiki_fix → /wiki_fix_confirm</b> 모순(⚠️ 검토 필요) 페이지 일괄 재통합 — LLM이 페이지를 다시 써서 시점 차이는 시간순으로 본문 흡수, 진짜 모순만 잔존. 페이지당 ~₩55 (자동 배치 예산과 별도, purpose=wiki_fix). 원본 절반 이하 출력은 손실 가드로 스킵
@@ -2928,8 +2929,10 @@ KIND IR자료실(kind.krx.co.kr)은 클라우드 IP를 막아서(403) <b>집 PC<
 • 대시보드 🔟 텐배거: 나라별 필터와 비교, 업종·산업별 비율, 상승 이유, 달성 뒤 주가,
   <b>테마를 누르면 같은 테마 종목</b>이 나라와 상관없이 달성 순서로 이어짐,
   <b>상승 배수·달성 연도·걸린 기간</b>도 누르면 그 종목들이 바로 아래에 나옴(여러 개 겹쳐 고르기 가능),
-  전체 목록(줄을 누르면 차트), CSV 내려받기
-• 매주 일요일 10시 이후 갱신. 첫 수집은 몇 시간 걸리지만 찾은 종목부터 5분마다 화면에 나오고, 끝나면 알림 1번
+  <b>고점에서 많이 빠진 순</b>, 10배 뒤 1·3·6개월·1·2년 수익률, 전체 목록(줄을 누르면 차트), CSV 내려받기
+• <b>패턴</b>: 저점이 몰린 시기, 가는 길의 하락, 잘 나오는 산업, 10배 뒤 지수를 이긴 종목의 특징(필터마다 다시 계산)
+• <b>반짝 빼기</b>: 10배 위에 머문 기간이 4주도 안 되는 종목을 뺌 · 종목 이름은 종목분석 화면으로 연결
+• 매주 일요일 10시 이후 종목 목록부터 전부 새로 받음(새로 상장·새로 달성한 종목 포함, 10년 창도 같이 밀림). 첫 수집은 몇 시간 걸리지만 찾은 종목부터 5분마다 화면에 나오고, 끝나면 알림 1번
 • 상승 이유 한 줄은 <b>AI 의견</b>(기사 확인 아님). 구독 클로드가 쓰고, 못 쓰면 Gemini가 대신 씀
 • <b>액면분할·병합·감자</b>를 반영하고, 10배에 가깝거나 의심스러우면 다른 자료(네이버, 대만은 거래소 기록)로
   한 번 더 확인. 확인이 안 되면 「시세 확인 필요」로 표시하거나 「뺀 종목」으로 옮김
@@ -14109,6 +14112,23 @@ async def _wiki_link_fix_once(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         log.exception("wiki link fix notice failed")
 
 
+async def _wiki_dupes_once(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """One-off (owner 2026-12-30): look for topics that are one company
+    under two names and ask which to merge. Silent once the file exists;
+    /wiki_dedup ai looks again."""
+    from .agent import wiki_dupes
+    if wiki_dupes.PATH.exists():
+        return
+    try:
+        found = await wiki_dupes.find()
+        if found and found["pairs"]:
+            for chunk in _split_for_telegram(wiki_dupes.text(found)):
+                await ctx.bot.send_message(config.TELEGRAM_OWNER_ID, chunk,
+                                           parse_mode="HTML")
+    except Exception:
+        log.exception("wiki dupes failed")
+
+
 async def _wiki_batch_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Hourly LLM-Wiki synthesis (P1) + 'what it learned' digest (P4,
     throttled to once/KST day) + contradiction ack-alert (P3) + daily-
@@ -15239,6 +15259,41 @@ async def cmd_wiki_dedup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(chunk)
         return
 
+    word, *rest = args_raw.lower().split() or [""]
+    if word in ("ai", "list", "ok", "no"):
+        from .agent import wiki_dupes
+        if word == "ai":
+            await update.message.reply_text(
+                "🔍 토픽 이름을 전부 읽는 중 (몇 분 걸려)")
+            found = await wiki_dupes.find()
+            out = (wiki_dupes.text(found) if found else
+                   "⚠️ 클로드와 Gemini 모두 답을 못 줬어. 잠시 뒤 다시 보내줘.")
+        elif word == "list":
+            out = await asyncio.to_thread(wiki_dupes.text)
+        else:
+            total = len((await asyncio.to_thread(wiki_dupes._load))["pairs"])
+            picks = wiki_dupes.numbers(rest, total)
+            # "no all" would hide every pair for good on one slip
+            if not picks or (word == "no" and rest == ["all"]):
+                out = (f"번호를 못 읽어서 아무것도 안 했어 (1~{total}). "
+                       "예: /wiki_dedup ok 1 3-5")
+            elif word == "no":
+                n = await asyncio.to_thread(wiki_dupes.reject, picks)
+                out = f"👌 {n}쌍은 다른 토픽으로 두고 다시 묻지 않을게."
+            else:
+                res = await _wiki_index_edit(update, wiki_dupes.approve, picks)
+                if res is None:
+                    return
+                out = "\n".join(
+                    [f"✅ {len(res['ok'])}쌍 합침"]
+                    + [f"• {html.escape(x)}" for x in res["ok"]]
+                    + [f"⚠️ {html.escape(x)}" for x in res["bad"]]
+                    + ["", "위키는 다음 매시 정각 배치에서 내용이 합쳐지고, 유니버스는 "
+                       "1시간 안, 지식그래프의 옛 관계는 봇이 다음에 재시작할 때 합쳐져."])
+        for chunk in _split_for_telegram(out):
+            await update.message.reply_text(chunk, parse_mode="HTML")
+        return
+
     if args_raw.lower() == "merge_all":
         await update.message.reply_text("🔄 전체 병합 시작...")
         res = await _wiki_index_edit(update, wiki.merge_all_duplicates)
@@ -16310,6 +16365,8 @@ def main():
         # data/wiki_links_fixed.json records it). See wiki.fix_links_once.
         app.job_queue.run_once(_wiki_link_fix_once, when=90,
                                name="wiki_link_fix_once", job_kwargs=_RUN_LATE)
+        app.job_queue.run_once(_wiki_dupes_once, when=900,
+                               name="wiki_dupes_once", job_kwargs=_RUN_LATE)
         # Hourly: check yt-dlp health (24h rolling failure rate). If
         # rate ≥ 70% over ≥ 5 attempts, fire an actionable alert.
         # Stable notify_id "yt_dlp_health" — re-arms after 7 days of

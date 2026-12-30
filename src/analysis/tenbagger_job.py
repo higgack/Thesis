@@ -158,9 +158,23 @@ async def _round(bot) -> None:
         log.exception("tenbagger round failed")
 
 
+def _old_report() -> bool:
+    try:
+        with open(T.REPORT, encoding="utf-8") as f:     # "v" comes first
+            return f'{{"v":{T._REP_VER},' != f.read(6 + len(str(T._REP_VER)))
+    except OSError:
+        return False
+
+
 async def _collect_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     global _round_task
-    if _child_lock.locked() or not await asyncio.to_thread(T.due):
+    if _child_lock.locked():
+        return
+    if not await asyncio.to_thread(T.due):
+        # nothing to fetch, but the page's file predates a new field
+        if await asyncio.to_thread(_old_report):
+            async with _child_lock:
+                await _spawn("publish")
         return
     # Not awaited: a round takes hours, and PTB waits for running jobs when
     # it stops, which would hold up every deploy.

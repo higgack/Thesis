@@ -875,6 +875,13 @@ dedup. Never describe it as "moved to pending".
   `index.html` only when `_WIKI_INDEX_SIG` (cache key, wiki_index.json,
   lint file, stats, KST hour) moved. A new input to the index page must
   join that signature, or it will stop updating.
+- **One company under two names** (owner 2026-12-30, 인텔/INTC;
+  `agent/wiki_dupes.py`): one model call reads all topic names and proposes
+  pairs, `/wiki_dedup ok <numbers>` merges them. Never merge without that
+  answer: it is irreversible. The KG side goes to `data/kg_aliases.json`
+  (`kg.approve_alias`), which acts like `_ENTITY_ALIASES`; the boot sweep
+  rewrites old edges. `_save_alias` repoints older aliases, because
+  `resolve_topic` follows one step only.
 - **Topic split gate**: `_split_multi_topic` splits single spaces only
   when ALL fragments are known topics (index/alias); explicit delimiters
   `,;/·` always split.
@@ -1087,6 +1094,16 @@ TW, CN, HK added the same day — `tenbagger.MARKETS`), on their own page right 
 - The page fills while a round runs (owner 2026-12-27): `publish_if_due`
   every 5 min, SEC/CN figures start with the prices, DART after US+KR, and
   reasons start for rows whose figures arrived. Don't gate it on `done`.
+- **Page fields are recomputed from stored bars** (`episode_row`): a new one
+  = bump `_REP_VER`, and the hourly job republishes without fetching. 반짝 =
+  under 4 weeks at 10x in all. 패턴 (owner 2026-12-30) splits rows by one
+  trait and compares the index-relative year after 10x (rank test, only |z| ≥
+  2.6 is called a difference); it compares tenbaggers with each other. What
+  sets them apart BEFORE the rise needs bars of the others, which are not
+  stored: don't word it as a predictor.
+- Company links open Stock's `/lookup/<Yahoo symbol>` at
+  `STOCK_DASHBOARD_URL` (`.env` only: it holds Stock's token and this repo is
+  public). Unset = Yahoo.
 - Yearly figures: SEC (US) · DART (KR) · EDINET (JP, needs `EDINET_API_KEY`
   in `.env`) · FinMind (TW, 24s apart: the ~300/h quota is shared with the
   Stock bots by IP) · Eastmoney (CN, HK). Yahoo only fills gaps. A new

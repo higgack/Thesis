@@ -898,7 +898,13 @@ def _load_aliases() -> dict[str, str]:
 def _save_alias(alias: str, canonical: str) -> None:
     """Record an alias so future ingests auto-route."""
     aliases = dict(_load_aliases())  # copy: the loaded dict is cached
+    # Names that led to `alias` now lead to the new topic: resolve_topic
+    # follows one step only, so they would revive the merged-away page.
+    for k, v in aliases.items():
+        if v == alias:
+            aliases[k] = canonical
     aliases[alias] = canonical
+    aliases.pop(canonical, None)     # the live topic is nobody's alias
     _atomic_write_json(_ALIASES_PATH, aliases)
 
 
@@ -1152,6 +1158,11 @@ def merge_topics(keep: str, absorb: str) -> dict:
     _save_alias(absorb, keep)
 
     p = _page_path(absorb)
+    if p and p.exists():
+        try:
+            _backup_page(absorb, p.read_text(encoding="utf-8"))
+        except OSError:
+            log.warning("wiki merge: no snapshot of %s", absorb)
     deleted_file = False
     # absorb is already out of idx; if keep (or any topic) still maps to
     # the same file, that file is THEIR page now — leave it.

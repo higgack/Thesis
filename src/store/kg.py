@@ -6,7 +6,9 @@ trivially removable. If it proves useful it folds into the Phase 2 wiki
 fact-table. SQLite-only, no GPU, no new heavy deps — extraction reuses the
 existing Gemini stack (see agent/kg_extract.py).
 """
+import json
 import logging
+import os
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -188,7 +190,56 @@ def _canon_key(name: str) -> str:
     alias = _ENTITY_ALIASES.get(k)
     if alias:
         k = _norm_token(alias)
-    return k
+    return _APPROVED.get(k, k)
+
+
+# Pairs the owner approved one by one (/wiki_dedup ok): {key: key it became}.
+# Same effect as a line in _ENTITY_ALIASES, kept in data/ because they come
+# from a chat answer. Always one step: approve_alias() flattens chains.
+_APPROVED: dict[str, str] = {}
+_APPROVED_PATH = config.DATA_DIR / "kg_aliases.json"
+
+
+def _load_approved() -> None:
+    try:
+        d = json.loads(_APPROVED_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError):
+        log.exception("kg_aliases.json unreadable: approved pairs not applied")
+        return
+    _APPROVED.update(d["keys"])
+    for k, v in d["show"].items():
+        _ALIAS_CANONICAL.setdefault(k, v)
+
+
+def approve_alias(name: str, canonical: str) -> bool:
+    """Treat `name` as `canonical` from now on; the boot sweep rewrites the
+    edges already stored (irreversible). False = they were one already."""
+    a, z = _canon_key(name), _canon_key(canonical)
+    if not a or not z or a == z:
+        return False
+    for k, v in _APPROVED.items():
+        if v == a:
+            _APPROVED[k] = z
+    _APPROVED[a] = z
+    _ALIAS_CANONICAL.setdefault(z, canonical)
+    keep = set(_APPROVED.values())
+    tmp = _APPROVED_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(
+        {"keys": _APPROVED,
+         "show": {k: v for k, v in _ALIAS_CANONICAL.items() if k in keep}},
+        ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, _APPROVED_PATH)
+    return True
+
+
+def edge_counts(names) -> dict[str, int]:
+    """Edges that carry each exact name. Read-only."""
+    with _conn() as c:
+        return {n: c.execute("SELECT (SELECT count(*) FROM edges WHERE src=?)"
+                             " + (SELECT count(*) FROM edges WHERE dst=?)",
+                             (n, n)).fetchone()[0] for n in names}
 
 
 # Relation canonicalization (graphify-inspired, 2026-08-09 review): same
@@ -208,6 +259,7 @@ log = logging.getLogger(__name__)
 
 _KST = timezone(timedelta(hours=9))
 _DB = config.DATA_DIR / "kg.db"
+_load_approved()
 
 
 @contextmanager

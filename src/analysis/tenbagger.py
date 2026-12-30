@@ -1264,7 +1264,8 @@ def driver(mk: str, fin: dict, lo: date, ach: date, mult: float,
 
 
 # ── the page's data ─────────────────────────────────────────────────────────
-_FWD = (("m3", 13), ("m6", 26), ("m12", 52), ("m24", 104))
+_REP_VER = 3       # bump when build() adds a field: the bot then republishes
+_FWD = (("m1", 4), ("m3", 13), ("m6", 26), ("m12", 52), ("m24", 104))
 
 
 def _at(days: list[str], px: list, d: str):
@@ -1297,6 +1298,16 @@ def episode_row(bars: list, ep: dict, index: list) -> dict:
             a, z = (_at(days, index, bars[ach][0]),
                     _at(days, index, t.isoformat()))
             out["ex"] = round(out[k] - (z / a - 1), 3) if a and z else None
+    # the deepest fall to sit through between the low and 10x, and how many
+    # weeks it then closed at 10x or more (up to now)
+    top = dip = 0.0
+    for b in bars[lo:ach + 1]:
+        top = max(top, b[1])
+        dip = min(dip, b[1] / top - 1)
+    out["dip"] = round(dip, 3)
+    out["hold"] = sum(b[1] >= X * p0 for b in bars[ach:])
+    # 반짝: under 4 weeks at 10x in all, once 3 months have passed
+    out["blip"] = int(out["hold"] < 4 and len(bars) - ach > 13)
     year = [b[1] for b in bars[ach:ach + 53]]
     top, dd = 0.0, 0.0
     for c in year:
@@ -1373,8 +1384,11 @@ def build() -> dict:
         mk = u["mk"]
         count[mk]["seen"] += 1
         count[mk][p["status"]] += 1
-        brief = {"s": p["sym"], "mk": mk, "nm": u["name"], "ind": u["industry"],
-                 "x": round(p["best"] or 0, 1), "now": round(p["cur"] or 0, 1)}
+        # rounded down: 9.97x under 「아직 10배가 된 적 없는」 must not read 10
+        brief = {"s": p["sym"], "y": p["yahoo"], "mk": mk, "nm": u["name"],
+                 "ind": u["industry"],
+                 "x": math.floor((p["best"] or 0) * 10) / 10,
+                 "now": math.floor((p["cur"] or 0) * 10) / 10}
         if p["status"] in _OUT and (p["best"] or 0) >= X:
             out_rows.append({**brief, "why": p["status"]})
         if p["status"] != "ok":
@@ -1416,9 +1430,9 @@ def build() -> dict:
     out_rows.sort(key=lambda r: -r["x"])
     mark = float(st.get(f"px_since_{_PX_VER}") or 0)
     redo = sum(p["sym"] in uni and p["at"] < mark for p in px)
-    return {"redo": redo, "at": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+    return {"v": _REP_VER, "redo": redo, "at": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
             "done": st.get("done_at", ""), "err": st.get("err", ""),
-            "count": count, "base": base, "rows": rows, 
+            "count": count, "base": base, "rows": rows,
             "near": [r for mk in MARKETS
                      for r in [x for x in near if x["mk"] == mk][:60]],
             "out": out_rows}
