@@ -45,6 +45,7 @@ import re
 import sqlite3
 import statistics
 import sys
+import threading
 import time
 import zipfile
 import zlib
@@ -91,7 +92,7 @@ MARKETS = {
                index="^HSI", week=6.0, thin=8e6, rev=8e6),
 }
 _LISTED = ",".join(MARKETS)     # state value once these lists were read
-_FIN_VER = "2"     # bump when a source of yearly figures is added: the next
+_FIN_VER = "3"     # bump when a source of yearly figures is added: the next
 #                    start then redoes the figures only, not the prices
 _PX_VER = "2"      # bump when analyze() changes: prices are read again, new
 #                    stocks first, because only tenbaggers' bars are stored
@@ -130,6 +131,12 @@ def conn():
             # KR: capital filings (감자·합병·증자) of the tenbaggers
             "CREATE TABLE IF NOT EXISTS act (sym TEXT, day TEXT, what TEXT,"
             " PRIMARY KEY (sym, day, what));"
+            # tenbagger_shares.py: formal listing day, counts, split list
+            "CREATE TABLE IF NOT EXISTS listed (sym TEXT PRIMARY KEY,"
+            " day TEXT, src TEXT);"
+            "CREATE TABLE IF NOT EXISTS shares (sym TEXT PRIMARY KEY,"
+            " obs TEXT, free TEXT);"
+            "CREATE TABLE IF NOT EXISTS split (sym TEXT PRIMARY KEY, js TEXT);"
             "CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT);")
         yield c
         c.commit()
@@ -364,9 +371,10 @@ def _odd_steps(bars: list) -> list[tuple[int, float]]:
 
 
 def _episode(bars: list) -> tuple[float, float, dict | None]:
-    """(best multiple, multiple now, highest 10x episode)."""
+    """(best multiple, multiple now, highest 10x episode). Also given stored
+    bars, which have no volume."""
     lo, best, eps, ep = 0, 1.0, [], None
-    for i, (_d, c, _v) in enumerate(bars):
+    for i, c in enumerate(b[1] for b in bars):
         if c <= bars[lo][1]:
             lo, ep = i, None
             continue
@@ -430,6 +438,10 @@ def analyze(bars: list, splits: list, mk: str, sure: str = "9") -> tuple[
     if max(up[:e["ach"] - e["lo"]]) > MARKETS[mk]["week"]:
         return "jump", best, cur, None, bars
     near = [b[1] * b[2] for b in bars[max(0, e["lo"] - 4):e["lo"] + 5]]
+    # the unconfirmed steps, for careful(): the stored bars have no volume
+    steps = [[bars[i][0], f] for i, f in odd] + [
+        [bars[i][0], m] for i, m in enumerate(up, e["lo"] + 1)
+        if m > MARKETS[mk]["week"] and i not in {i for i, _f in odd}]
     fl = [k for k, on in (
         ("rs", any(r < 1 and d >= bars[0][0] for d, r in splits)),
         ("fix", fixed),
@@ -437,7 +449,7 @@ def analyze(bars: list, splits: list, mk: str, sure: str = "9") -> tuple[
          or max(up) > MARKETS[mk]["week"]),
         ("spac", spac)) if on]
     return "ok", best, cur, {
-        **e, "fl": fl,
+        **e, "fl": fl, "st": steps,
         "thin": statistics.median(near) < MARKETS[mk]["thin"]}, bars
 
 
@@ -648,7 +660,7 @@ def tw_splits(http, sym: str, known: list, odd: bool) -> list:
     code = sym.split(".")[0]
     more = list(_tw_lists.get(code, ()))
     if odd:
-        time.sleep(_FINMIND_PAUSE)
+        _finmind_wait()
         more += tw_events(
             _finmind(http, "TaiwanStockCapitalReductionReferencePrice", sym),
             "ClosingPriceonTheLastTradingDay",
@@ -703,6 +715,7 @@ def update_index(http) -> None:
 
 def update_prices(http, web, since: float, markets) -> None:
     """Every stock of `markets` not read since `since`."""
+    from . import tenbagger_shares as shares
     with conn() as c:
         todo = c.execute(
             "SELECT u.sym, u.mk, u.close, p.yahoo FROM uni u"
@@ -729,6 +742,8 @@ def update_prices(http, web, since: float, markets) -> None:
             c.execute("INSERT OR REPLACE INTO px VALUES (?,?,?,?,?,?,?,?)",
                       (r["sym"], time.time(), status, yahoo, best, cur,
                        json.dumps(ep) if ep else "", blob))
+        if ep:
+            shares.put_splits(r["sym"], splits)
         publish_if_due()
         if i % 1000 == 0:
             log.info("prices: %d/%d", i, len(todo))
@@ -951,6 +966,13 @@ def _read_now(sym: str) -> None:
 # Taiwan: FinMind. Free without a key at ~300 calls an hour per IP, and the
 # Stock bots use the same IP, so this takes about half of it.
 _FINMIND_PAUSE = 24.0
+_FINMIND_TURN = threading.Lock()
+
+
+def _finmind_wait() -> None:
+    """One call every 24s over ALL jobs that ask FinMind side by side."""
+    with _FINMIND_TURN:
+        time.sleep(_FINMIND_PAUSE)
 
 
 def parse_finmind(rows: list[dict]) -> dict[int, list]:
@@ -975,7 +997,7 @@ def parse_finmind(rows: list[dict]) -> dict[int, list]:
 
 def update_tw_fin(http) -> None:
     for sym, _cur in _targets("TW"):
-        time.sleep(_FINMIND_PAUSE)
+        _finmind_wait()
         r = http.get("https://api.finmindtrade.com/api/v4/data", timeout=60,
                      params={"dataset": "TaiwanStockFinancialStatements",
                              "data_id": sym.split(".")[0],
@@ -1107,6 +1129,31 @@ def parse_edinet_csv(raw: bytes, fy_end: str) -> dict[int, list]:
     return out
 
 
+def parse_edinet_shares(raw: bytes, fy_end: str) -> list:
+    """[[day, shares issued]…] from the same five-year summary (always the
+    filing company's own figure, as it was on that day)."""
+    out = []
+    for r in csv.DictReader(io.StringIO(raw.decode("utf-16")), delimiter="\t"):
+        if ("発行済株式総数" not in (r.get("項目名") or "")
+                or "SummaryOfBusinessResults" not in (r.get("要素ID") or "")):
+            continue
+        m = re.match(r"(CurrentYear|Prior(\d)Year)Instant",
+                     r.get("コンテキストID") or "")
+        n = _won(r.get("値") or "")
+        if m and n:
+            out.append([f"{int(fy_end[:4]) - int(m[2] or 0)}{fy_end[4:]}"
+                        .replace("-02-29", "-02-28"), n])
+    return out
+
+
+def _add_shares(sym: str, obs: list) -> None:
+    with conn() as c:
+        old = c.execute("SELECT obs FROM shares WHERE sym=?", (sym,)).fetchone()
+        got = dict(json.loads(old["obs"]) if old else []) | dict(obs)
+        c.execute("INSERT OR REPLACE INTO shares VALUES (?,?,'[]')",
+                  (sym, json.dumps(sorted(map(list, got.items())))))
+
+
 def update_jp_fin(http) -> None:
     key = os.getenv("EDINET_API_KEY", "").strip()
     with conn() as c:
@@ -1150,6 +1197,10 @@ def update_jp_fin(http) -> None:
                  and x.get("secCode") and x.get("periodEnd")])
             c.execute("INSERT OR REPLACE INTO eday VALUES (?)",
                       (d.isoformat(),))
+    if not get_state().get("jp_shares"):     # reports read before counts were
+        with conn() as c:
+            c.execute("UPDATE edoc SET read=0")
+        set_state(jp_shares=1)
     with conn() as c:
         todo = [r for r in c.execute(
             "SELECT doc, sym, fy_end FROM edoc WHERE read=0 ORDER BY fy_end")
@@ -1162,10 +1213,13 @@ def update_jp_fin(http) -> None:
                          params={"type": "5", "Subscription-Key": key})
             f.raise_for_status()
             got: dict[int, list] = {}
+            sh: list = []
             with zipfile.ZipFile(io.BytesIO(f.content)) as z:
                 for n in z.namelist():
                     if n.lower().endswith(".csv") and "jpcrp" in n:
-                        got |= parse_edinet_csv(z.read(n), r["fy_end"])
+                        raw = z.read(n)
+                        got |= parse_edinet_csv(raw, r["fy_end"])
+                        sh += parse_edinet_shares(raw, r["fy_end"])
             miss = 0
         except Exception as e:
             miss += 1
@@ -1173,6 +1227,8 @@ def update_jp_fin(http) -> None:
                 raise Stop(f"reports {type(e).__name__}") from None
             continue
         _put_fin({(r["sym"], y): v for y, v in got.items()})
+        if sh:
+            _add_shares(r["sym"], sh)
         with conn() as c:
             c.execute("UPDATE edoc SET read=1 WHERE doc=?", (r["doc"],))
 
@@ -1264,7 +1320,7 @@ def driver(mk: str, fin: dict, lo: date, ach: date, mult: float,
 
 
 # ── the page's data ─────────────────────────────────────────────────────────
-_REP_VER = 4       # bump when build() adds a field: the bot then republishes
+_REP_VER = 5       # bump when build() adds a field: the bot then republishes
 _FWD = (("m1", 4), ("m3", 13), ("m6", 26), ("m12", 52), ("m24", 104))
 
 
@@ -1370,10 +1426,19 @@ def careful(bars: list, ep: dict) -> tuple[list, dict]:
     """With an unconfirmed split-like step left in the prices ("odd"), the
     multiple without those steps when that is the smaller one (Duke Robotics:
     294x, of which 25x was a reverse split no source had listed)."""
+    st = ep.get("st")
+    if st is None:
+        # read before the steps were kept: found again without turnover, so
+        # only the big ones (3x and up) until the next weekly read
+        st = [[bars[i][0], f] for i, f in _odd_steps(
+            [[*b[:2], 0] for b in bars]) if not 1 / 3 < f < 3]
     alt = [list(b) for b in bars]
-    for i, f in _odd_steps(bars):
-        for b in alt[:i]:
-            b[1] *= f
+    for d, f in st:
+        if d <= bars[0][0]:
+            continue
+        for b in alt:
+            if b[0] < d:
+                b[1] *= f
     e = _episode(alt)[2]
     if e and (alt[e["pk"]][1] / alt[e["lo"]][1]
               < bars[ep["pk"]][1] / bars[ep["lo"]][1]):
@@ -1383,6 +1448,7 @@ def careful(bars: list, ep: dict) -> tuple[list, dict]:
 
 def build() -> dict:
     from ..store.kg import _canon_key
+    from . import tenbagger_shares as shares
     said = _mentions()
     with conn() as c:
         st = {r["k"]: r["v"] for r in c.execute("SELECT k, v FROM state")}
@@ -1393,9 +1459,16 @@ def build() -> dict:
         for r in c.execute("SELECT f.* FROM fin f JOIN px p ON p.sym=f.sym"
                            " WHERE p.ep != ''"):
             fin.setdefault(r["sym"], {})[r["year"]] = (r["rev"], r["ni"])
+        seen = {r["sym"] for r in c.execute(
+            "SELECT sym FROM finat WHERE sym LIKE '%#list'")}
         acts: dict[str, list] = {}
         for r in c.execute("SELECT * FROM act ORDER BY day"):
             acts.setdefault(r["sym"], []).append((r["day"], r["what"]))
+        since = {r["sym"]: r["day"] for r in c.execute("SELECT * FROM listed")}
+        cut_at = {r["sym"]: json.loads(r["js"])
+                  for r in c.execute("SELECT * FROM split")}
+        held = {r["sym"]: (json.loads(r["obs"]), json.loads(r["free"]))
+                for r in c.execute("SELECT * FROM shares")}
     index = {mk: next((unpack(r["bars"]) for r in px if r["sym"] == ix), [])
              for mk, ix in ((m, v["index"]) for m, v in MARKETS.items())}
     rows, near, out_rows, base = [], [], [], {}
@@ -1427,18 +1500,23 @@ def build() -> dict:
             continue
         ep, bars = json.loads(p["ep"]), unpack(p["bars"])
         first = index[mk][0][0] if index[mk] else bars[0][0]
-        if mk == "CN" and (date.fromisoformat(bars[0][0])
-                           - date.fromisoformat(first)).days > 30:
-            cut = buyable(bars)
-            if len(cut) < len(bars):
-                best, now, e = _episode(cut)
-                if not e:
-                    out_rows.append({**brief, "why": "ipo"})
-                    if now >= 6:
-                        near.append({**brief, "x": math.floor(best * 10) / 10,
-                                     "now": math.floor(now * 10) / 10})
-                    continue
-                bars, ep = cut, {**ep, **e}
+        cut, why = shares.formal(bars, p["sym"], mk,
+                                 since.get(p["sym"], "")), "pre"
+        if mk == "CN" and cut and (date.fromisoformat(cut[0][0])
+                                   - date.fromisoformat(first)).days > 30:
+            left = buyable(cut)
+            if len(left) < len(cut) and _episode(cut)[2]:
+                why = "ipo"
+            cut = left
+        if len(cut) < len(bars):
+            best, now, e = _episode(cut) if cut else (0.0, 0.0, None)
+            if not e:
+                out_rows.append({**brief, "why": why})
+                if now >= 6:
+                    near.append({**brief, "x": math.floor(best * 10) / 10,
+                                 "now": math.floor(now * 10) / 10})
+                continue
+            bars, ep = cut, {**ep, **e}
         if "odd" in (ep.get("fl") or ()):
             bars, ep = careful(bars, ep)
         row = episode_row(bars, ep, index[mk])
@@ -1454,12 +1532,19 @@ def build() -> dict:
         cap = u["cap"]
         row |= {"s": p["sym"], "y": p["yahoo"], "mk": mk, "nm": u["name"],
                 "sec": u["sector"], "ind": u["industry"], "cap": cap,
-                "cap0": cap / row["now"] if cap and row["now"] else None,
                 "thin": int(ep["thin"]), "n": ep["n"], "fl": ep.get("fl") or [],
                 "acts": [f"{day[:7]} {what}" for day, what in
                          acts.get(p["sym"], ())
                          if row["lo"] <= day <= row["pk"]],
                 "kb": said.get(_canon_key(u["name"]), 0)}
+        if since.get(p["sym"]):
+            row["li"] = since[p["sym"]]
+        # Today's cap / today's multiple = the cap at the low only if no
+        # share was issued since; the counts put that right.
+        if p["sym"] in held and p["sym"] in cut_at:
+            row |= shares.growth(*held[p["sym"]], cut_at[p["sym"]], row)
+        row["cap0"] = (cap / row["now"] / row.get("sn", 1)
+                       if cap and row["now"] else None)
         s = story.get(p["sym"])
         if s and s["text"] and s["key"] == ep_key(row):
             row |= {"cat": s["cat"], "why": s["text"],
@@ -1471,7 +1556,11 @@ def build() -> dict:
     out_rows.sort(key=lambda r: -r["x"])
     mark = float(st.get(f"px_since_{_PX_VER}") or 0)
     redo = sum(p["sym"] in uni and p["at"] < mark for p in px)
-    return {"v": _REP_VER, "redo": redo, "at": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
+    dated = [r for r in rows if r["mk"] in ("US", "KR", "TW")]
+    cov = {"n": len(rows), "sh": sum("sn" in r for r in rows),
+           "lin": len(dated),
+           "li": sum(f"{r['s']}#list" in seen for r in dated)}
+    return {"v": _REP_VER, "redo": redo, "cov": cov, "at": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
             "done": st.get("done_at", ""), "err": st.get("err", ""),
             "count": count, "base": base, "rows": rows,
             "near": [r for mk in MARKETS
@@ -1543,13 +1632,21 @@ def _round_prices(yh, web, figs) -> None:
         figs.again("DART", "DART 공시")      # new tenbaggers among them
 
 
+def _more(name: str, http) -> None:
+    from . import tenbagger_shares as shares
+    shares.SOURCES[name](http)
+
+
 class _Figures:
     """Each source once per run, side by side: different hosts, all waiting
     on their own pace."""
     ALL = {"SEC": update_us_fin, "DART": update_kr_fin,
            "DART 공시": update_kr_acts,
            "일본 EDINET": update_jp_fin, "대만 FinMind": update_tw_fin,
-           "중국 동방재부": update_cn_fin, "홍콩 동방재부": update_hk_fin}
+           "중국 동방재부": update_cn_fin, "홍콩 동방재부": update_hk_fin,
+           **{k: (lambda http, k=k: _more(k, http)) for k in (
+               "미국 상장일", "한국 상장일", "대만 상장일", "미국 주식 수",
+               "한국 주식 수", "대만 주식 수", "중국 주식 수", "홍콩 주식 수")}}
 
     def __init__(self, ex, web):
         self.ex, self.web, self.run = ex, web, {}
@@ -1582,11 +1679,11 @@ def _figures(name: str, fn, http) -> str:
         return ""
     except Stop as e:            # our own words, no URL in them
         log.warning("%s figures stopped: %s", name, e)
-        return f"{name} 실적({e})"
+        return f"{name}({e})"
     except Exception as e:
         # type only: an httpx message can carry the URL and its key
         log.warning("%s figures failed: %s", name, type(e).__name__)
-        return f"{name} 실적 {type(e).__name__}"
+        return f"{name} {type(e).__name__}"
 
 
 def run() -> None:
@@ -1595,14 +1692,17 @@ def run() -> None:
     st = get_state()
     yh = cffi.Session(impersonate="chrome")
     with (httpx.Client(follow_redirects=True) as web,
-          ThreadPoolExecutor(6) as ex):
+          ThreadPoolExecutor(16) as ex):
         figs = _Figures(ex, web)
         # Prices already read this week (only a figures source is new)?
         if (float(st.get("done") or 0) < last_sunday().timestamp()
                 or st.get("listed") != _LISTED
                 or st.get("pxver") != _PX_VER):
             _round_prices(yh, web, figs)
-        errs = figs.finish()
+        figs.start()
+        from . import tenbagger_shares as shares
+        errs = [_figures("야후 분할 목록", shares.splits, yh)]
+        errs += figs.finish()
         errs.append(_figures("야후 보충", update_yahoo_fin, yh))
     errs += [f"{MARKETS[mk]['name']} 종목 목록"
              for mk in (get_state().get("bad") or "").split(",") if mk in MARKETS]

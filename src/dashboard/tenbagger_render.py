@@ -132,7 +132,7 @@ _JS = r"""
 (function(){
 var D=JSON.parse(document.getElementById('data').textContent);
 var MK=D.mk,MS=Object.keys(MK).filter(function(m){return D.count[m]&&D.count[m].list});
-var R=D.rows,st={mk:'',thin:true,sec:'',ind:'',drv:'',th:'',b:'',yr:'',du:'',of:'',sp:'',cb:'',val:'',blip:true,q:'',sort:'x',dir:-1,n:50,open:''};
+var R=D.rows,st={mk:'',thin:true,sec:'',ind:'',drv:'',th:'',b:'',yr:'',du:'',of:'',sp:'',cb:'',val:'',blip:true,iss:true,q:'',sort:'x',dir:-1,n:50,open:''};
 var $=function(i){return document.getElementById(i)};
 // Windows has no flag glyphs and shows "us" instead: use the name there
 var FG=(function(){try{var c=document.createElement('canvas').getContext('2d',{willReadFrequently:true});c.font='20px sans-serif';c.fillText('🇺🇸',0,22);
@@ -164,11 +164,11 @@ function cb(r){if(!r.cap0)return '';for(var i=0;i<4;i++)if(r.cap0<CB[r.mk][i][0]
 var FW=[['m1','1개월'],['m3','3개월'],['m6','6개월'],['m12','1년'],['m24','2년']];
 var FK=['th','sec','ind','drv','b','yr','du','of','sp','cb'];
 function lab(k){var v=st[k];return k==='b'?BK[v][1]+(BK[v][2]?' '+BK[v][2]:''):k==='yr'?v+'년에 달성':k==='du'?'걸린 기간 '+DU[v][1]:k==='of'?'고점 대비 '+OF[v][1]:k==='sp'?SP[v]:k==='cb'?'저점 시총 '+CB[v.slice(0,2)][v[2]][1]:v}
-function plain(){return !st.drv&&!st.th&&!st.b&&!st.yr&&!st.du&&!st.of&&!st.sp&&!st.cb&&!st.q&&st.thin&&st.blip}
+function plain(){return !st.drv&&!st.th&&!st.b&&!st.yr&&!st.du&&!st.of&&!st.sp&&!st.cb&&!st.q&&st.thin&&st.blip&&st.iss}
 // skip = leave that one filter out, so its own chart keeps the other bars
 function rows(all,skip){var q=st.q.toLowerCase();return R.filter(function(r){
 return (all||!st.mk||r.mk===st.mk)&&(skip==='th'||!st.th||(r.th||[]).indexOf(st.th)>=0)
-&&(skip==='b'||!st.b||bk(r.x)===+st.b)&&(skip==='yr'||!st.yr||r.ach.slice(0,4)===st.yr)&&(skip==='du'||!st.du||du(r.mo)===+st.du)&&(skip==='of'||!st.of||of(r.off)===+st.of)&&(skip==='sp'||!st.sp||sp(r.mo)===+st.sp)&&(skip==='cb'||!st.cb||cb(r)===st.cb)&&(st.thin||!r.thin)&&(st.blip||!r.blip)&&(!st.sec||r.sec===st.sec)&&(!st.ind||r.ind===st.ind)
+&&(skip==='b'||!st.b||bk(r.x)===+st.b)&&(skip==='yr'||!st.yr||r.ach.slice(0,4)===st.yr)&&(skip==='du'||!st.du||du(r.mo)===+st.du)&&(skip==='of'||!st.of||of(r.off)===+st.of)&&(skip==='sp'||!st.sp||sp(r.mo)===+st.sp)&&(skip==='cb'||!st.cb||cb(r)===st.cb)&&(st.thin||!r.thin)&&(st.blip||!r.blip)&&(st.iss||!(r.sl>=1.5))&&(!st.sec||r.sec===st.sec)&&(!st.ind||r.ind===st.ind)
 &&(!st.drv||r.d===st.drv||r.cat===st.drv)&&(!q||(r.nm+' '+r.s+' '+r.ind+' '+(r.th||[]).join(' ')).toLowerCase().indexOf(q)>=0)})}
 function group(a,k){var m={};a.forEach(function(r){var v=r[k];if(v)(m[v]=m[v]||[]).push(r)});return m}
 function fwd(a,k){var v=a.map(function(r){return r[k]}).filter(function(x){return x!=null});
@@ -263,7 +263,7 @@ return (typeof u==='string'?u.localeCompare(v,'ko'):u-v)*d});
 $('cnt').textContent=num(a.length)+'개';
 $('list').innerHTML='<thead><tr>'+C.map(function(c){return "<th class='"+(c[2]||'')+"'"+(k===c[0]?" aria-sort='"+(d>0?'ascending':'descending')+"'":'')+
 "><button data-s='"+c[0]+"'>"+c[1]+(k===c[0]?(d>0?' ▲':' ▼'):'')+'</button></th>'}).join('')+'</tr></thead><tbody>'+
-a.slice(0,st.n).map(function(r){return "<tr class='r' tabindex='0' data-o='"+esc(r.s)+"'><td class='n'><b>"+esc(r.nm)+'</b> '+(r.thin?"<span class='tag'>저유동성</span> ":'')+(r.blip?"<span class='tag' data-t='10배 위에 머문 기간이 4주도 안 된다'>반짝</span> ":'')+fls(r).map(function(k){return "<span class='tag' data-t='"+FL[k][1]+"'>"+FL[k][0]+'</span>'}).join(' ')+
+a.slice(0,st.n).map(function(r){return "<tr class='r' tabindex='0' data-o='"+esc(r.s)+"'><td class='n'><b>"+esc(r.nm)+'</b> '+(r.thin?"<span class='tag'>저유동성</span> ":'')+(r.blip?"<span class='tag' data-t='10배 위에 머문 기간이 4주도 안 된다'>반짝</span> ":'')+(r.sl>=1.5?"<span class='tag' data-t='저점에서 10배까지 가는 동안 주식 수가 "+more(r.sl)+" 늘었다(분할·무상증자 제외)'>증자 많음</span> ":'')+fls(r).map(function(k){return "<span class='tag' data-t='"+FL[k][1]+"'>"+FL[k][0]+'</span>'}).join(' ')+
 '<small>'+flag(r)+esc(r.s)+"</small></td><td class='w'>"+esc(r.ind)+'<small>'+esc(r.sec)+'</small></td><td>'+r.lo.slice(0,7)+'</td><td>'+r.ach.slice(0,7)+
 '</td><td>'+mon(r.mo)+'</td><td><b>'+X(r.x)+'</b></td><td>'+X(r.now)+'</td><td>'+['m1','m3','m6','m12','off'].map(function(k){return pct(r[k],1)}).join('</td><td>')+
 "</td><td class='w'>"+esc(r.d)+"</td><td class='w'>"+esc(r.cat||'–')+'</td></tr>'+(st.open===r.s?"<tr class='x'><td colspan='"+C.length+"'>"+detail(r)+'</td></tr>':'')}).join('')+'</tbody>';
@@ -277,11 +277,15 @@ function pt(d,name,a,up){var v=(Date.parse(d)-t0)/864e5,j=0;for(var i=0;i<n;i++)
 return "<circle cx='"+x(r.lt[j])+"' cy='"+y(r.ln[j])+"' r='4.5' fill='var(--accent)' stroke='var(--panel-alt)' stroke-width='2'/><text class='hv' x='"+Math.min(Math.max(x(r.lt[j]),l+16),W-34)+"' y='"+(y(r.ln[j])+(up?-9:17))+"' text-anchor='"+a+"'>"+name+'</text>'}
 return "<svg class='ch' data-o='"+esc(r.s)+"' viewBox='0 0 "+W+' '+H+"' width='100%' role='img' aria-label='저점을 1로 둔 주가 배수, 로그 눈금'>"+g+"<path d='"+p+"' fill='none' stroke='var(--accent)' stroke-width='2' stroke-linejoin='round'/>"+
 pt(r.lo,'저점','middle',0)+pt(r.ach,'10배','end',1)+(r.pk!==r.ach?pt(r.pk,'최고 '+X(r.x),'middle',1):'')+"</svg><div class='note'>저점을 1배로 둔 주봉 종가(로그 눈금)</div>"}
+function more(v){return v>=3?X(v)+'로':Math.round((v-1)*100)+'%'}
+function chg(v){return Math.abs(v-1)<.005?'그대로':v>=3?X(v):pct(v-1,1)}
 function detail(r){var L=[];function add(a,b){L.push('<dt>'+a+'</dt><dd>'+b+'</dd>')}
 add('저점 → 10배',r.lo+' → '+r.ach+' ('+mon(r.mo)+')');add('최고',X(r.x)+' ('+r.pk+')');add('지금',X(r.now)+' (고점 대비 '+pct(r.off,1)+')');
 add('10배 달성 뒤',FW.map(function(f){return f[1]+' '+pct(r[f[0]],1)}).join(' · '));
 if(r.dip!=null)add('10배 가는 길','가장 크게 밀린 폭 '+pct(r.dip,1)+' · 10배 위에 머문 기간 '+num(r.hold)+'주');
-add('시가총액',r.cap0?[['저점',r.cap0],['10배',r.cap0*r.ax],['고점',r.cap0*r.x],['지금',r.cap]].map(function(c){return c[0]+' '+cash(c[1],r.mk)}).join(' → ')+" <span class='note'>지금 말고는 추정</span>":'지금 '+cash(r.cap,r.mk));
+add('시가총액',r.cap0?[['저점',r.cap0],['10배',r.cap0*r.ax*(r.sl||1)],['고점',r.cap0*r.x*(r.sp||1)],['지금',r.cap]].map(function(c){return c[0]+' '+cash(c[1],r.mk)}).join(' → ')+" <span class='note'>"+(r.sn?'그때 주식 수로 계산':'추정: 그때 주식 수를 몰라 지금 주식 수로 계산')+'</span>':'지금 '+cash(r.cap,r.mk));
+if(r.sn){add('주식 수 변화','저점 → 10배 '+chg(r.sl)+' · 저점 → 지금 '+chg(r.sn)+" <span class='note'>분할·무상증자는 뺌</span>");add('시총 기준 최고',X(r.x*r.sp)+" <span class='note'>주가 "+X(r.x)+' × 주식 수 '+X(r.sp)+'</span>')}
+if(r.li)add('정식 상장',r.li+' <span class="note">그 전 장외 가격은 뺌</span>');
 if(r.by){add('매출','저점 때 '+cash(r.r0,r.mk,r.fc)+' ('+r.by+') → 10배 때 '+cash(r.r1,r.mk,r.fc)+' ('+esc(r.ey)+')'+(r.rx?' · '+X(r.rx):''));
 add('순이익','저점 때 '+cash(r.n0,r.mk,r.fc)+' → 10배 때 '+cash(r.n1,r.mk,r.fc)+(r.nx?' · '+X(r.nx):''))}
 if(r.n>1)add('10배 상승 횟수','10년 안에 '+r.n+'번 (가장 큰 것만 표시)');
@@ -295,13 +299,13 @@ function url(r){return (D.stock?esc(D.stock)+'lookup/':'https://finance.yahoo.co
 var FL={rs:['주식병합','10년 안에 주식병합이 있었다. 병합을 반영한 주가로 계산했다'],fix:['분할 보정','야후가 반영하지 않은 분할·병합을 여기서 반영했다'],
 odd:['시세 확인 필요','분할·병합처럼 보이는데 확인되지 않은 급등락이 있다. 그 급등락을 뺀 배수가 더 작으면 작은 쪽을 적었다'],nv:['주가 보정','야후와 네이버 주가가 갈라진 곳이 있어 분할·감자가 반영된 쪽으로 고쳤다'],
 spac:['스팩 출신','상장 초기 반년 주가가 공모가에 머물러 스팩이었던 것으로 추정된다. 합병 전 주가가 이어져 있을 수 있다']};
-var OUT={ipo:'상장 직후 연속 상한가를 빼면 10배 아님',merge:'병합·감자 미반영 의심',split:'분할 미반영 의심',src:'분할·감자를 반영하면 10배 아님',jump:'시세 급변',reverse:'주식병합 (다시 확인 예정)'};
+var OUT={pre:'정식 상장 전에 오른 것을 빼면 10배 아님',ipo:'상장 직후 연속 상한가를 빼면 10배 아님',merge:'병합·감자 미반영 의심',split:'분할 미반영 의심',src:'분할·감자를 반영하면 10배 아님',jump:'시세 급변',reverse:'주식병합 (다시 확인 예정)'};
 function fls(r){return (r.fl||[]).filter(function(k){return FL[k]})}
 function flag(r){return FG?MK[r.mk].f+' ':"<span class='tag'>"+MK[r.mk].n+'</span> '}
 function nations(){var a=rows(1),G=MS.map(function(m){return a.filter(function(r){return r.mk===m})}),pl=plain();
 function top(x){var g=group(x,'ind'),k=Object.keys(g).sort(function(p,q){return g[q].length-g[p].length}).slice(0,3);return k.map(function(v){return esc(v)+' '+g[v].length}).join('<br>')||'–'}
 var M=[['텐배거',function(x){return '<b>'+num(x.length)+'개</b>'}],['종목 중 비율',function(x,m){var n=0;for(var k in D.base){var p=k.split('|');if(p[0]===m&&(!st.sec||p[1]===st.sec)&&(!st.ind||p[2]===st.ind))n+=D.base[k]}return pl&&n>=20?(x.length/n*100).toFixed(1)+'%':'–'}],
-['저유동성·반짝 빼면',function(x){return num(x.filter(function(r){return !r.thin&&!r.blip}).length)+'개'}],['저점에서 10배까지 *',function(x){return mon(med(x.map(function(r){return r.mo})))}],['최고 배수 *',function(x){return X(med(x.map(function(r){return r.x})))}],
+['저유동성·반짝 빼면',function(x){return num(x.filter(function(r){return !r.thin&&!r.blip}).length)+'개'}],['증자 많음',function(x){return num(x.filter(function(r){return r.sl>=1.5}).length)+'개'}],['저점에서 10배까지 *',function(x){return mon(med(x.map(function(r){return r.mo})))}],['최고 배수 *',function(x){return X(med(x.map(function(r){return r.x})))}],
 ['지금도 10배 이상',function(x){return x.length?pct(x.filter(function(r){return r.now>=10}).length/x.length):'–'}],
 ['달성 1년 뒤 주가 *',function(x){return pct(fwd(x,'m12').m,1)}],['달성 후 1년 안 최대 하락 *',function(x){return pct(med(x.map(function(r){return r.dd})))}],['지금 고점 대비 *',function(x){return pct(med(x.map(function(r){return r.off})),1)}],
 ['이익 성장·흑자 전환 비중',function(x){var y=x.filter(function(r){return r.d!=='실적 자료 없음'});return y.length>=5?pct(y.filter(function(r){return r.d==='이익 성장'||r.d==='흑자 전환'}).length/y.length):'–'}],['많은 산업',top]];
@@ -323,7 +327,7 @@ function peers(r){function some(f){return R.filter(function(x){return x.s!==r.s&
 function links(a){var n=a.length;return "<div class='lk'>"+a.slice(0,14).map(function(x){return "<button class='chip' data-j='"+esc(x.s)+"'>"+flag(x)+esc(x.nm)+' '+x.ach.slice(0,7)+'</button>'}).join('')+(n>14?"<span class='note'>외 "+(n-14)+'개</span>':'')+'</div>'}
 var h=(r.th||[]).map(function(t){var a=some(function(x){return (x.th||[]).indexOf(t)>=0});return "<div class='note'>같은 테마 <button class='chip' data-f='th' data-v='"+esc(t)+"'>"+esc(t)+' 이어 보기</button></div>'+(a.length?links(a):"<p class='note'>다른 종목 없음</p>")}).join('');
 if(!h){var a=some(function(x){return x.ind===r.ind});if(a.length)h="<div class='note'>같은 산업 ("+esc(r.ind)+')</div>'+links(a)}return h}
-function jump(s){var r=R.filter(function(x){return x.s===s})[0];if(!r)return;if(rows().indexOf(r)<0){st.mk=st.sec=st.ind=st.drv=st.b=st.yr=st.du=st.of=st.sp=st.cb=st.val=st.q='';$('q').value='';st.thin=st.blip=true;$('thin').checked=$('blip').checked=false;if((r.th||[]).indexOf(st.th)<0)st.th='';marks();side()}
+function jump(s){var r=R.filter(function(x){return x.s===s})[0];if(!r)return;if(rows().indexOf(r)<0){st.mk=st.sec=st.ind=st.drv=st.b=st.yr=st.du=st.of=st.sp=st.cb=st.val=st.q='';$('q').value='';st.thin=st.blip=st.iss=true;$('thin').checked=$('blip').checked=$('iss').checked=false;if((r.th||[]).indexOf(st.th)<0)st.th='';marks();side()}
 st.open=s;st.n=Math.max(st.n,rows().length);draw();var e=[].filter.call(document.querySelectorAll('tr.r'),function(x){return x.dataset.o===s})[0];if(e)e.scrollIntoView({block:'center'})}
 function marks(){document.querySelectorAll('[data-m]').forEach(function(b){b.className=b.dataset.m===st.mk?'on':'';b.setAttribute('aria-pressed',b.dataset.m===st.mk)})}
 function chips(){$('chips').innerHTML=FK.filter(function(k){return st[k]}).map(function(k){return "<button class='chip' data-c='"+k+"'>"+esc(lab(k))+' ✕</button>'}).join(' ')+(st.val&&!st.sp?" <button class='chip' data-c='val'>"+FW.filter(function(f){return f[0]===st.val})[0][1]+' 뒤 ✕</button>':'')}
@@ -349,11 +353,11 @@ else if(d.s){if(st.sort===d.s)st.dir=-st.dir;else{st.sort=d.s;st.dir=/^(nm|ind|d
 else if(d.o){st.open=st.open===d.o?'':d.o;list(rows())}});
 document.addEventListener('keydown',function(e){if(e.key==='Enter'&&/^(r|fr|k)( |$)/.test(e.target.className))e.target.click()});
 $('thin').onchange=function(){st.thin=!this.checked;draw()};
-$('blip').onchange=function(){st.blip=!this.checked;draw()};
+$('blip').onchange=function(){st.blip=!this.checked;draw()};$('iss').onchange=function(){st.iss=!this.checked;draw()};
 $('q').oninput=function(){st.q=this.value.trim();st.n=50;draw()};
 $('more').onclick=function(){st.n+=100;list(rows())};
 $('csv').onclick=function(){var H=['시장','종목','기업','업종','산업','저점일','10배 달성일','걸린 개월','최고일','최고 배수','현재 배수','달성 1개월 뒤','3개월 뒤','6개월 뒤','1년 뒤','2년 뒤','지수 대비 1년','1년 안 최대 하락','고점 대비','10배 전 최대 하락','10배 위 주 수','반짝','실적 유형','매출 배수','순이익 배수','이유 분류','테마','이유(AI)','작성','저유동성','주의','상승 중 공시'],
-K=['mk','s','nm','sec','ind','lo','ach','mo','pk','x','now','m1','m3','m6','m12','m24','ex','dd','off','dip','hold','blip','d','rx','nx','cat','th','why','ai','thin','fl','acts'];
+K=['mk','s','nm','sec','ind','lo','ach','mo','pk','x','now','m1','m3','m6','m12','m24','ex','dd','off','dip','hold','blip','li','sl','sp','sn','cap0','cap','d','rx','nx','cat','th','why','ai','thin','fl','acts'];
 var s=[H].concat(rows().map(function(r){return K.map(function(k){return k==='fl'?fls(r).map(function(f){return FL[f][0]}).join(', '):k==='acts'?(r.acts||[]).join(', '):r[k]})})).map(function(l){return l.map(function(v){v=v==null?'':String(v);
 if(/^[=+@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'}).join(',')}).join('\r\n');
 var a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+s],{type:'text/csv'}));a.download='tenbagger_'+D.at.slice(0,10)+'.csv';a.click()};
@@ -406,6 +410,7 @@ def _progress(d: dict | None) -> str:
 
 
 def _method(d: dict) -> str:
+    cov = d.get("cov") or {"li": 0, "lin": 0, "sh": 0, "n": 0}
     li = "".join(
         f"<li>{name}: 목록 {c['list']:,} · 확인 {c['seen']:,} · 분석 {c['ok']:,} · "
         f"상장 반년 미만 {c['short']:,} · 분할·병합 의심 제외 {c['split'] + c['merge'] + c['src']:,} · "
@@ -424,8 +429,16 @@ def _method(d: dict) -> str:
         "그 외는 기대·재평가(실적보다 주가가 앞서감).</li>"
         "<li><b>이유 분류·설명·테마</b>: 구독 클로드가 아는 것을 쓴 의견이고, 클로드를 못 쓸 때는 Gemini가 대신 쓴다(종목 상세에 표시). 기사로 확인한 것이 아니므로 "
         "투자 판단 전에는 따로 확인해야 한다.</li>"
-        "<li><b>저점·10배·고점 시총</b>: 지금 시총을 주가 배수로 되돌린 추정치. 그동안 증자로 주식 수가 늘었으면 "
-        "실제보다 크게 나온다.</li>"
+        "<li><b>정식 상장 뒤 가격만 센다</b>: 미국 장외시장(OTC), 코넥스, 대만 흥궤, 중국 신삼판 시절 가격은 뺀다. "
+        "상장일은 미국 SEC 상장 신청서(직전 사업보고서에 거래소가 없던 경우), 한국투자증권 종목 정보, 대만 거래소 기준. "
+        "코스닥에서 코스피로 옮긴 종목은 코스닥 시절부터 센다. 거래소에서 쫓겨났다 돌아온 종목은 다시 상장한 날부터 센다. "
+        f"확인한 종목 {cov['li']:,}/{cov['lin']:,}개(미국·한국·대만). 일본·홍콩은 확인할 자료가 없어 그대로 센다.</li>"
+        "<li><b>저점·10배·고점 시총</b>: 그때의 주식 수로 계산한다(지금 시총 ÷ 주가 배수 ÷ 주식 수 증가 배수). "
+        "주식 수는 미국 SEC, 한국 DART, 일본 EDINET, 대만 FinMind, 중국·홍콩 동방재부. 보고 시점 사이는 이어서 추정하고, "
+        "미국 일부와 홍콩은 기간 평균 주식 수라 조금 늦게 반영된다. "
+        f"확인한 종목 {cov['sh']:,}/{cov['n']:,}개. 나머지는 지금 주식 수로 되돌린 값이라 증자가 많았으면 실제보다 크게 나온다.</li>"
+        "<li><b>증자 많음</b>: 저점에서 10배까지 가는 동안 주식 수가 50% 넘게 늘어난 종목. "
+        "액면분할·무상증자로 는 것은 뺀다. 합병이나 전환사채로 늘어난 것도 들어간다.</li>"
         "<li><b>매출·순이익</b>: 저점 때 = 저점 전 해, 10배 때 = 10배가 된 해(그 해 실적이 아직 없으면 최근 12개월이나 전 해).</li>"
         "<li><b>반짝</b>: 10배 이상에서 끝난 주가 모두 합쳐 4주가 안 되는 종목(달성 후 3개월이 지난 것만). 개수에는 들어가고, 위의 체크로 뺄 수 있다.</li>"
         "<li><b>저유동성</b>: 저점 무렵 한 주 거래대금이 나라별로 약 100만 달러(한국 10억원) 미만.</li>"
@@ -482,6 +495,7 @@ def _page(token: str, d: dict | None) -> str:
                   if d["count"].get(k, {}).get("list")) + "</div>"
         "<label><input type='checkbox' id='thin'> 저유동성 빼기</label>"
         "<label data-t='10배 위에 머문 기간이 4주 미만인 종목'><input type='checkbox' id='blip'> 반짝 빼기</label>"
+        "<label data-t='저점에서 10배까지 가는 동안 주식 수가 50% 넘게 늘어난 종목(분할·무상증자 제외)'><input type='checkbox' id='iss'> 증자 많은 종목 빼기</label>"
         "<input type='search' id='q' placeholder='기업·티커·산업·테마 검색' aria-label='검색'>"
         "<span id='chips'></span></div>"
         "<div class='kpi' id='kpi'></div>"
@@ -504,7 +518,7 @@ def _page(token: str, d: dict | None) -> str:
         "<section><h2>사건으로 본 상승 이유 <span class='tag'>AI 의견</span></h2>"
         "<div id='cat'></div></section></div>"
         "<section><h2>10배가 된 뒤 주가 (달성 시점 대비, 중앙값) <span class='note'>칸을 누르면 종목이 나온다</span></h2><div id='after'></div></section>"
-        "<section><h2>저점일 때 회사 크기 (시가총액 추정) <span class='note'>줄을 누르면 종목이 나온다</span></h2><div class='two' id='caps' "
+        "<section><h2>저점일 때 회사 크기 (시가총액) <span class='note'>줄을 누르면 종목이 나온다</span></h2><div class='two' id='caps' "
         "style='margin:0'></div></section>"
         "<section><div class='head'><h2>전체 목록 <span id='cnt' class='note'></span></h2>"
         "<button class='btn' id='csv'>CSV 내려받기</button></div>"

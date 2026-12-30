@@ -1099,6 +1099,17 @@ TW, CN, HK added the same day — `tenbagger.MARKETS`), on their own page right 
   with/without the unconfirmed step (Duke Robotics 294x → ~12x, an unlisted
   25:1 reverse split); `buyable()` = a new CN listing's opening run of limit-up
   weeks is cut before the low is looked for.
+- **Stored bars have no volume** (`pack()` keeps date + close). Until
+  2026-12-30 `build()` handed them to code that unpacked three fields, so
+  every publish since f382c82 crashed and the page kept its old file; the
+  test had used fresh bars. Test `build()` on bars that went through
+  `pack()`. The unconfirmed steps are kept in `ep["st"]` for that reason.
+- **Only prices since the formal listing count** (owner 2026-12-30), and the
+  cap at the low uses the share count of that time: `tenbagger_shares.py`,
+  rules in its docstring. Don't cut a KOSDAQ→KOSPI or TPEx→TWSE move (both
+  boards are formal). Share counts are used as ratios only; `sl` ≥ 1.5 (low →
+  10x) = 「증자 많음」. A missing count falls back to today's, labelled 추정.
+  FinMind has two readers now: both go through `_finmind_wait()`.
 - **Page fields are recomputed from stored bars** (`episode_row`): a new one
   = bump `_REP_VER`, and the hourly job republishes without fetching. 반짝 =
   under 4 weeks at 10x in all. 패턴 (owner 2026-12-30) splits rows by one
