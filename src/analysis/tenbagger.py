@@ -1264,7 +1264,7 @@ def driver(mk: str, fin: dict, lo: date, ach: date, mult: float,
 
 
 # ── the page's data ─────────────────────────────────────────────────────────
-_REP_VER = 3       # bump when build() adds a field: the bot then republishes
+_REP_VER = 4       # bump when build() adds a field: the bot then republishes
 _FWD = (("m1", 4), ("m3", 13), ("m6", 26), ("m12", 52), ("m24", 104))
 
 
@@ -1355,6 +1355,32 @@ def ep_key(row) -> str:
 _OUT = ("reverse", "jump", "split", "merge", "src")
 
 
+def buyable(bars: list) -> list:
+    """A new CN listing without its opening run of daily price limits: the
+    orders of those weeks were not filled (Konfoong: 16 limit days in a row
+    in 2017), so its low there is one nobody could buy at. Such a run is a
+    week of +40% or more straight from the first bar on."""
+    i = 0
+    while i + 1 < len(bars) and bars[i + 1][1] >= 1.4 * bars[i][1]:
+        i += 1
+    return bars[i:]
+
+
+def careful(bars: list, ep: dict) -> tuple[list, dict]:
+    """With an unconfirmed split-like step left in the prices ("odd"), the
+    multiple without those steps when that is the smaller one (Duke Robotics:
+    294x, of which 25x was a reverse split no source had listed)."""
+    alt = [list(b) for b in bars]
+    for i, f in _odd_steps(bars):
+        for b in alt[:i]:
+            b[1] *= f
+    e = _episode(alt)[2]
+    if e and (alt[e["pk"]][1] / alt[e["lo"]][1]
+              < bars[ep["pk"]][1] / bars[ep["lo"]][1]):
+        return alt, {**ep, **e}
+    return bars, ep
+
+
 def build() -> dict:
     from ..store.kg import _canon_key
     said = _mentions()
@@ -1400,6 +1426,21 @@ def build() -> dict:
                 near.append(brief)
             continue
         ep, bars = json.loads(p["ep"]), unpack(p["bars"])
+        first = index[mk][0][0] if index[mk] else bars[0][0]
+        if mk == "CN" and (date.fromisoformat(bars[0][0])
+                           - date.fromisoformat(first)).days > 30:
+            cut = buyable(bars)
+            if len(cut) < len(bars):
+                best, now, e = _episode(cut)
+                if not e:
+                    out_rows.append({**brief, "why": "ipo"})
+                    if now >= 6:
+                        near.append({**brief, "x": math.floor(best * 10) / 10,
+                                     "now": math.floor(now * 10) / 10})
+                    continue
+                bars, ep = cut, {**ep, **e}
+        if "odd" in (ep.get("fl") or ()):
+            bars, ep = careful(bars, ep)
         row = episode_row(bars, ep, index[mk])
         lo_d, ach_d = (date.fromisoformat(row[k]) for k in ("lo", "ach"))
         # A company reporting in another currency (HK names in CNY, US-listed

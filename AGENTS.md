@@ -1094,6 +1094,11 @@ TW, CN, HK added the same day — `tenbagger.MARKETS`), on their own page right 
 - The page fills while a round runs (owner 2026-12-27): `publish_if_due`
   every 5 min, SEC/CN figures start with the prices, DART after US+KR, and
   reasons start for rows whose figures arrived. Don't gate it on `done`.
+- **Audit of the live list (2026-12-30)** led to two rules in `build()`:
+  `careful()` = a row still flagged `odd` shows the smaller of the multiples
+  with/without the unconfirmed step (Duke Robotics 294x → ~12x, an unlisted
+  25:1 reverse split); `buyable()` = a new CN listing's opening run of limit-up
+  weeks is cut before the low is looked for.
 - **Page fields are recomputed from stored bars** (`episode_row`): a new one
   = bump `_REP_VER`, and the hourly job republishes without fetching. 반짝 =
   under 4 weeks at 10x in all. 패턴 (owner 2026-12-30) splits rows by one
