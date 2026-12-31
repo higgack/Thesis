@@ -2223,13 +2223,13 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 🧪 알파랩(/alpha) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/alpha/
 🌌 유니버스 http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/universe/
 🔟 텐배거(/tenbagger) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/tenbagger/
-🧭 연구나침반 /compass
+🧭 연구나침반(/compass) http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/compass/
 
 <b>【2. 명령어】</b>
 
 📋 <b>조회</b>
   /find &lt;kw&gt; [N=50] · /find_all &lt;kw&gt;(최대 500)
-  /show &lt;id|kw&gt;(본문 + [🌐 한국어 번역]) · /recent [N]
+  /show &lt;id|kw&gt;(본문+[🌐 번역]) · /recent [N]
   /stats · /status · /usage · /cost · /eval · /eval_seed
 
 💬 <b>대화</b>
@@ -2279,23 +2279,21 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 <b>【3. 핵심】</b> 자료→요약·임베딩·Obsidian·메모리 7턴
 
 <b>【4. 자연어 트리거】</b>
-🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" (글로벌) · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 <b>web "웹/구글/인터넷"만</b> · 📥 ingest "URL" · 회사+실적 질문→📌 실적 표(YoY·QoQ)·가이던스·차트
+🧠 brain "삼성전기 MLCC" · 🧠 compare "정리/리뷰" · 📄 papers "논문" · ⚖️ patents "특허" · 🇰🇷 company_patents "[KR회사] 특허" · 📑 disclosures "[회사] 공시" · 🌐 web "웹/구글/인터넷"만 · 📥 ingest "URL" · 회사+실적→📌 표(YoY·QoQ)·가이던스·차트
 
-<b>【5. 자료 인입】</b> URL·PDF·PPTX·DOCX·XLSX·HWP/HWPX·이미지·음성·영상·YouTube·텍스트 전송
-• sparse PDF는 <b>자동 OCR 0p</b> + 3-버튼 [📄 OCR / 📝 텍스트만 / 🚫]. image-only 3p · 음성=Gemini STT · 영상=Gemini(20MB, 버킷 2GB·60분) · YouTube=자막→음성→Gemini URL(유료) · <b>.txt/.md/.csv 학습 제외</b>
+<b>【5. 자료 인입】</b> URL·PDF·PPTX·DOCX·XLSX·HWP/HWPX·이미지·음성·영상·YouTube·텍스트
+• sparse PDF는 자동 OCR 0p + [📄 OCR/📝 텍스트만/🚫]. image-only 3p · 음성=Gemini STT · 영상=Gemini(20MB, 버킷 2GB·60분) · YouTube=자막→음성→Gemini URL(유료) · .txt/.md/.csv 학습 제외
 차단: LinkedIn/FB/IG · Reuters/Bloomberg/WSJ/FT/NYT/WaPo · claude.ai(→PDF로)
 
 <b>【6. 자동 포워딩】</b> .env LISTEN_CHANNELS·LISTEN_PLAIN_CHANNELS
-[Noah 디지스트] 📋 TG 원문 / 📰 Substack URL / 그 외 drop
-[PLAIN] 텍스트만: Fundeasyearnings / 전체: aicorporateanalysisdeepdive
+[Noah 디지스트] 📋 TG 원문/📰 Substack URL/그 외 drop
+[PLAIN] 텍스트만: Fundeasyearnings/전체: aicorporateanalysisdeepdive
 [URL전용] benineb9·getfeed: naver/youtube/t.me 자동, 그외=알림
 [제목필터] insidertracking: 레딧 분석만
 
 <b>【7. 모델】</b> Embed gemini-embedding-001 · flash-lite · 답변·/deep Opus · 노트/위키/KG Sonnet
 
-<b>【8. Retry】</b> 자동1회→/failed(🔁3회후폐기) · in_flight→자동재개
-
-<b>【9. 문제해결】</b> 막힘→/queue_panic"""
+<b>【8. Retry】</b> 자동1회→/failed(🔁3회후폐기) · in_flight→자동재개 · 막힘→/queue_panic"""
 
 
 # Detailed multi-section guide for the patent suite. Kept separate
