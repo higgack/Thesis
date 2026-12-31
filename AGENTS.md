@@ -1141,9 +1141,16 @@ TW, CN, HK added the same day — `tenbagger.MARKETS`), on their own page right 
 ## 🧭 논문나침반 (`src/dashboard/compass_render.py`, `src/analysis/compass_tg.py`, 2026-12-31)
 
 Owner request: use the contest app 「근거나침반」 here too, right after 🔟
-텐배거 in every nav, always the same version as the contest site.
-- The page only FRAMES the Cloud Run site (`config.COMPASS_URL`). That is what
-  keeps the two identical: one app, one upload. Don't copy the app's code in
+텐배거 in every nav.
+- **Two sites, one app** (owner 2026-12-31): the public contest site runs on
+  Gemini only; ours is a private copy (`my-compass`, its own bucket, secret
+  `/k/<key>/` path) that asks the Claude plan first, then Gemini. The plan must
+  never serve the public site: Anthropic doesn't allow routing other people's
+  requests through a personal plan (code.claude.com/docs/en/legal-and-compliance).
+  A later public release uses the user's own API key.
+- `COMPASS_URL` in `.env` = the private address, written by `my.sh`. It is a
+  secret; never put it in this repo. Unset = the public site.
+- The page only FRAMES the site (`config.COMPASS_URL`). Don't copy the app's code in
   here, and don't publish it in this repo (public, contest still running)
   without the owner's OK.
 - The app must stay frameable: no `frame-ancestors` / `X-Frame-Options`

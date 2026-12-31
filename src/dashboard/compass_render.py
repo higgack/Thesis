@@ -1,8 +1,9 @@
 """🧭 논문나침반 dashboard page (owner 2026-12-31).
 
 The contest app 「근거나침반」 lives on Cloud Run with its own code. This page
-only FRAMES that one site, so ours is always the same version as the contest's
-(owner: "똑같이 업데이트되게"). Don't copy the app in here: two copies drift.
+only FRAMES a site: the owner's private copy of it (COMPASS_URL in `.env`,
+secret `/k/<key>` path, Claude plan first), else the public contest site.
+Don't copy the app in here: two copies drift.
 The contest site keeps its own look; in this frame it wears ours. The page reads
 the live design tokens and hands their colours over in the address (`skin=`,
 read by the app's theme.js), so a token change here carries over by itself.
@@ -47,6 +48,9 @@ addEventListener('hashchange',go);go();})();"""
 
 
 def _page(token: str, url: str) -> str:
+    who = ("공모전 앱 「근거나침반」을 나만 쓰게 따로 띄운 것이다. Claude 구독이 먼저 "
+           "답하고, 안 되면 Gemini가 답한다. " if "/k/" in url
+           else "공모전 앱 「근거나침반」과 같은 화면이다. ")
     t, u = _html.escape(token, quote=True), _html.escape(url, quote=True)
     nav = " ".join(
         f"<a class='nav' href='/{t}/{p}'>{label}</a>" for p, label in (
@@ -60,7 +64,7 @@ def _page(token: str, url: str) -> str:
         f"<title>🧭 논문나침반</title><style>{_CSS}</style>"
         f"<script>{_THEME_JS}</script></head><body>"
         f"<header><h1>🧭 논문나침반</h1><div class='sub'>{nav}</div>"
-        "<p class='note'>공모전 앱 「근거나침반」과 같은 화면이다. 조사한 것은 "
+        f"<p class='note'>{who}조사한 것은 "
         "「지식창고」에 계속 남는다. "
         f"<a id='out' href='{u}/' target='_blank' rel='noopener'>새 창으로 열기</a></p></header>"
         f"<iframe id='app' title='논문나침반' data-src='{u}'></iframe>"
