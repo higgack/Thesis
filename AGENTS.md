@@ -1135,6 +1135,11 @@ TW, CN, HK added the same day — `tenbagger.MARKETS`), on their own page right 
   in `.env`) · FinMind (TW, 24s apart: the ~300/h quota is shared with the
   Stock bots by IP) · Eastmoney (CN, HK). Yahoo only fills gaps. A new
   source = bump `_FIN_VER`, which redoes the figures without the prices.
+- A figures source that failed is asked again by itself, three hours later
+  and at most three times a week (`owes_again`, 2026-12-31: one TWSE timeout
+  left the banner up until Sunday). A stock list still waits for Sunday.
+- Labels in the detail chart pick their own free spot (`chart()` in the
+  render file); 10x and the peak share one label when they nearly coincide.
 - Request shapes come from the Stock repo (and AkShare for Eastmoney), but
   Stock's files are not read: they live outside this container.
 
