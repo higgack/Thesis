@@ -7,6 +7,9 @@ Don't copy the app in here: two copies drift.
 The contest site keeps its own look; in this frame it wears ours. The page reads
 the live design tokens and hands their colours over in the address (`skin=`,
 read by the app's theme.js), so a token change here carries over by itself.
+The frame is the only thing that scrolls: the outer page never does, and the frame
+takes the keyboard focus so Space/PageDown/End work without a click (2026-12-31,
+owner: "끝까지 안 내려가"). Keep the header short; every pixel is taken from the app.
 A `#<run id>` or `#ask=<question>` on this page is handed to the frame.
 """
 from __future__ import annotations
@@ -23,16 +26,19 @@ _SIG = ""
 
 _CSS = _widgets.DESIGN_TOKENS_CSS + """
 *{box-sizing:border-box}
-html,body{height:100%}
-body{margin:0;display:flex;flex-direction:column;font:15px/1.55 'Inter',-apple-system,
+html,body{height:100%;overflow:hidden}
+body{height:100dvh;margin:0;display:flex;flex-direction:column;font:15px/1.55 'Inter',-apple-system,
 BlinkMacSystemFont,"Segoe UI","Apple SD Gothic Neo","Noto Sans KR",sans-serif;
 background:var(--bg);color:var(--text);word-break:keep-all}
-header{width:100%;max-width:1180px;margin:0 auto;padding:24px 16px 0}
-header h1{margin:0 0 4px;font-size:24px;color:var(--heading)}
+header{flex:none;width:100%;max-width:1180px;margin:0 auto;padding:12px 16px 0;
+display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 18px}
+header h1{margin:0;font-size:20px;color:var(--heading)}
 header .sub,.note{color:var(--muted);font-size:13px}
-.note{margin:4px 0 0}
+.note{margin:0;flex-basis:100%}
 a{color:var(--accent);text-decoration:none} a.nav{margin-right:10px}
-iframe{flex:1 1 auto;width:100%;min-height:70vh;border:0;background:var(--bg)}
+iframe{flex:1 1 0;width:100%;min-height:0;border:0;background:var(--bg)}
+@media(max-width:760px),(max-height:560px){.note span{display:none}
+header .sub{white-space:nowrap;overflow-x:auto;max-width:100%}}
 """
 
 _JS = """(function(){var f=document.getElementById('app'),o=document.getElementById('out'),
@@ -42,6 +48,7 @@ function go(){var dark=root.dataset.theme==='dark',c=getComputedStyle(root),skin
 ['line','--border'],['main','--accent'],['main-soft','--panel-alt'],['btn','--primary'],
 ['btn-ink',dark?'--heading':'--panel']].map(function(p){
 return p[0]+'-'+c.getPropertyValue(p[1]).trim().slice(1);}).join('_');
+f.onload=function(){if(document.activeElement===document.body)f.focus();};
 f.src=f.dataset.src+'/?theme='+(dark?'dark':'light')+'&skin='+skin+location.hash;
 o.href=f.dataset.src+'/'+location.hash;}
 addEventListener('hashchange',go);go();})();"""
@@ -64,8 +71,8 @@ def _page(token: str, url: str) -> str:
         f"<title>🧭 논문나침반</title><style>{_CSS}</style>"
         f"<script>{_THEME_JS}</script></head><body>"
         f"<header><h1>🧭 논문나침반</h1><div class='sub'>{nav}</div>"
-        f"<p class='note'>{who}조사한 것은 "
-        "「지식창고」에 계속 남는다. "
+        f"<p class='note'><span>{who}조사한 것은 "
+        "「지식창고」에 계속 남는다. </span>"
         f"<a id='out' href='{u}/' target='_blank' rel='noopener'>새 창으로 열기</a></p></header>"
         f"<iframe id='app' title='논문나침반' data-src='{u}'></iframe>"
         f"<script>{_JS}</script>"
