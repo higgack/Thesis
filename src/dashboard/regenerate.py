@@ -1624,7 +1624,7 @@ def _render_index(rows: list[dict], stats: dict, token: str = "") -> str:
         f"<a href='/{token}/alpha/' class='nav-shortcut'>🧪 Alpha</a> "
         f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
         f"<a href='/{token}/tenbagger/' class='nav-shortcut'>🔟 텐배거</a> "
-        f"<a href='/{token}/compass/' class='nav-shortcut'>🧭 논문나침반</a> "
+        f"<a href='/{token}/compass/' class='nav-shortcut'>🧭 연구나침반</a> "
         f"<a href='/{token}/commands/' class='nav-shortcut'>📋 Commands</a> "
         "<a href='https://echodiary-eng.vercel.app/' class='nav-shortcut' "
         "target='_blank' rel='noopener'>📅 Daily</a> "
@@ -1809,6 +1809,7 @@ def _render_index(rows: list[dict], stats: dict, token: str = "") -> str:
     parts.append(f"<script>{_QNA_MERMAID_JS}</script>")
     parts.append(f"<script>{_LINKIFY_JS}</script>")
     parts.append(f"<script>{_widgets.ALARM_JS}</script>")
+    parts.append(_widgets.YEAR_FOLD)
     parts.append(_widgets.live_reload_js("qna"))
     parts.append(f"<script src='/{token}/console.js' defer></script>")
     parts.append("</div></body></html>")
@@ -2080,19 +2081,22 @@ def _linkify_guide_cmds(guide_html: str, token: str,
     return _re.sub(r'<b>([^<]*/[a-z]\w+[^<]*)</b>', _repl_bold, guide_html)
 
 
+# Shown as the 💰 badge. Text work runs on the Claude plan first (₩0), so a
+# range means "₩0 on the plan, up to this when Gemini has to stand in".
 _COST_HINTS: dict[str, str] = {
-    "deep": "~₩50",
-    "compare_papers": "~₩20",
+    "deep": "₩0 · 안 되면 ~₩150",
+    "compare_papers": "₩0~20",
     "web_search": "~₩10",
-    "search_my_brain": "~₩10",
-    "ingest_url": "~₩10-50",
-    "eval": "~₩50+",
-    "eval_seed": "~₩50+",
-    "wiki_run": "~₩55/토픽",
-    "wiki_drain": "~₩55/토픽",
+    "search_my_brain": "₩0~10",
+    "ingest_url": "~₩1-50",
+    "eval": "문항당 ₩0~5",
+    "eval_seed": "₩0",
+    "wiki_run": "₩0 · 안 되면 ~₩55/토픽",
+    "wiki_drain": "₩0 · 안 되면 ~₩55/토픽",
     "wiki_backfill": "₩0 적재",
+    "ir": "자료당 몇 원",
 }
-_COST_DEFAULT = "~₩5"
+_COST_DEFAULT = "₩0~5"
 
 
 def _render_commands_page(token: str, lookup_guide: str,
@@ -2113,6 +2117,11 @@ def _render_commands_page(token: str, lookup_guide: str,
     sections: list[dict] = []
     raw_sections = section_re.split(lookup_guide)
     i = 1
+    # The text above section 1 (⌨️ console, how search works) used to be
+    # dropped here, so the page never explained them.
+    if (intro := raw_sections[0].strip()) and len(raw_sections) > 1:
+        sections.append({"title": "👋 0. 먼저 읽기", "preamble": intro,
+                         "entries": []})
     while i < len(raw_sections) - 1:
         title = raw_sections[i].strip()
         body = raw_sections[i + 1].strip()
@@ -2148,7 +2157,9 @@ def _render_commands_page(token: str, lookup_guide: str,
                 "is_mutation": is_mutation,
             })
             j += 2
-        non_cmd_preamble = cmd_parts[0].strip() if cmd_parts else ""
+        # "• <b>/cmd</b>" lists leave their first bullet behind here.
+        non_cmd_preamble = _re.sub(
+            r'(^|\n)\s*•\s*$', '', cmd_parts[0]).strip() if cmd_parts else ""
         if entries or non_cmd_preamble:
             sections.append({
                 "title": title,
@@ -2192,7 +2203,7 @@ def _render_commands_page(token: str, lookup_guide: str,
         f"<a href='/{token}/alpha/' class='nav-shortcut'>🧪 Alpha</a> "
         f"<a href='/{token}/universe/' class='nav-shortcut'>🌌 Universe</a> "
         f"<a href='/{token}/tenbagger/' class='nav-shortcut'>🔟 텐배거</a> "
-        f"<a href='/{token}/compass/' class='nav-shortcut'>🧭 논문나침반</a> "
+        f"<a href='/{token}/compass/' class='nav-shortcut'>🧭 연구나침반</a> "
         "<a href='https://echodiary-eng.vercel.app/' class='nav-shortcut' "
         "target='_blank' rel='noopener'>📅 Daily</a> "
         "<a href='https://www.teumjournal.com/' class='nav-shortcut' "
@@ -2208,7 +2219,7 @@ def _render_commands_page(token: str, lookup_guide: str,
     for sec in sections:
         paid_n = sum(1 for e in sec["entries"] if e["is_paid"])
         mut_n = sum(1 for e in sec["entries"] if e["is_mutation"])
-        count_label = f"{len(sec['entries'])}개"
+        count_label = f"{len(sec['entries'])}개" if sec["entries"] else "안내"
         tags = []
         if paid_n:
             tags.append(f"💰 {paid_n}")

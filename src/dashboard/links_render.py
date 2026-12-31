@@ -343,6 +343,7 @@ function recount(){
     });
     m.cnt.textContent = mn + '건'; m.sec.classList.toggle('g-empty', !mn);
   });
+  if (window.__yrFold) window.__yrFold();        // 새로 붙은 달을 연도 안으로
 }
 
 function load(reset){
@@ -456,7 +457,7 @@ def _page(token: str) -> str:
         f"<a class='nav' href='/{t}/{p}'>{label}</a>" for p, label in (
             ("", "🧠 Archive"), ("kg/", "🕸 KG"), ("wiki/", "📚 Wiki"),
             ("notes/", "📒 Note"), ("alpha/", "🧪 Alpha"), ("universe/", "🌌 Universe"),
-            ("tenbagger/", "🔟 텐배거"), ("compass/", "🧭 논문나침반"),
+            ("tenbagger/", "🔟 텐배거"), ("compass/", "🧭 연구나침반"),
             ("commands/", "📋 Commands")))
     kinds = "".join(
         f"<button class='fbtn' data-v='{k}'>{_esc(v)}</button>"
@@ -496,7 +497,7 @@ def _page(token: str) -> str:
         "<div class='count' id='cnt'></div><div id='list'></div>"
         "<button class='more' id='more' style='display:none'>더 보기</button>"
         "<div id='bulk'></div>"
-        f"</div><script>{js}</script>"
+        f"</div><script>{js}</script>{_widgets.YEAR_FOLD}"
         f"<script src='/{t}/console.js' defer></script></body></html>"
     )
 

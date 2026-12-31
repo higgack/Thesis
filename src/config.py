@@ -186,7 +186,7 @@ WIKI_PARALLEL = int(os.getenv("WIKI_PARALLEL", "3"))
 # actionable alert; queued docs resume next day. 0 = no cap.
 WIKI_DAILY_BUDGET_KRW = float(os.getenv("WIKI_DAILY_BUDGET_KRW", "2000"))
 
-# 🧭 논문나침반: the web app (Cloud Run) the dashboard page frames. `.env` holds
+# 🧭 연구나침반: the web app (Cloud Run) the dashboard page frames. `.env` holds
 # the owner's private copy (secret path); unset = the public contest site.
 COMPASS_URL = (os.getenv("COMPASS_URL", "").strip().rstrip("/")
                or "https://evidence-compass-vsdyagq2kq-uc.a.run.app")

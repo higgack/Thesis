@@ -244,6 +244,14 @@ Preflight covers Python mechanics only — trace shell/cron/Telegram by hand:
   조언은 사고 이력이 쌓인 이 운영 시스템엔 그대로 적용되지 않는다.
 - Every ingest-pipeline change applies to new ingest AND the retry queue
   — never partial.
+- **📋 Commands page = `_LOOKUP_GUIDE_TEXT`.** A section needs the
+  `═══` line above AND below its `<b>title</b>`: 16–19 (Alpha, IR, 텐배거,
+  나침반) lacked them until 2027-01-01 and sat unseen inside 15. Each
+  section says 목적 · 비용 · 사용법; cost badges are `_COST_HINTS`
+  (`regenerate.py`).
+- **Lists that grow fold 연도 → 월 → 일** (owner 2027-01-01):
+  `widgets.YEAR_FOLD` wraps the month groups in the browser; a new list page
+  adds it. Stock has its own copy (`bot/year_fold.py`).
 - Update `_HELP_TEXT` (`src/bot.py`) whenever the user's EXPERIENCE
   changes: command added/renamed/removed, policy, model id, cost
   structure, or visible behaviour. Pure internal refactoring is exempt.
@@ -1143,10 +1151,16 @@ TW, CN, HK added the same day — `tenbagger.MARKETS`), on their own page right 
 - Request shapes come from the Stock repo (and AkShare for Eastmoney), but
   Stock's files are not read: they live outside this container.
 
-## 🧭 논문나침반 (`src/dashboard/compass_render.py`, `src/analysis/compass_tg.py`, 2026-12-31)
+## 🧭 연구나침반 (`src/dashboard/compass_render.py`, `src/analysis/compass_tg.py`, 2026-12-31)
 
-Owner request: use the contest app 「근거나침반」 here too, right after 🔟
-텐배거 in every nav.
+Owner request: use the contest app here too, right after 🔟
+텐배거 in every nav. Called 연구나침반 since 2027-01-01 (owner; was
+논문나침반) on every page and on the contest site (submitted
+as 「근거나침반」, the name in the application form).
+- **A change to the app changes its 「사용법」 in the same commit**
+  (`app/static/guide.js`, KO + EN; owner 2027-01-01). Its `tests/test_guide.py`
+  fails when the guide names a button that is gone or a screen text has no
+  English. Ours: `_LOOKUP_GUIDE_TEXT` section 19.
 - **Two sites, one app** (owner 2026-12-31): the public contest site runs on
   Gemini only; ours is a private copy (`my-compass`, its own bucket, secret
   `/k/<key>/` path) that asks the Claude plan first, then Gemini. The plan must

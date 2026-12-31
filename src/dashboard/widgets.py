@@ -252,3 +252,101 @@ DESIGN_TOKENS_CSS = """
 --tool-report:#2dd4bf;--tool-web:#3fbf7a;--tool-ingest:#f5a623;
 --shadow:none}
 """
+
+
+# Year level above the month groups (owner 2027-01-01). Wraps neighbouring month
+# <details> in the browser, so the renderers and their filter JS stay as they are.
+# Newest year (and any year holding an open month) starts open; a month opened by a
+# search or filter opens its year. Same script as Stock's bot/year_fold.py: edit both.
+# A page that adds months later calls window.__yrFold() again (links_render).
+YEAR_FOLD = "<style>" + """
+.yr-fold{margin:0 0 10px}
+.yr-fold>summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:8px;
+  padding:10px 4px;margin:0 0 8px;font-size:17px;font-weight:700;border-bottom:2px solid var(--border)}
+.yr-fold>summary::-webkit-details-marker{display:none}
+.yr-fold>summary::before{content:'\\25B8';font-size:13px;opacity:.6}
+.yr-fold[open]>summary::before{content:'\\25BE'}
+.yr-fold>summary .yr-n{margin-left:auto;font-size:13px;font-weight:400;opacity:.7}
+""" + "</style><script>" + r"""
+(function(){
+  if(window.__yrFold){ window.__yrFold(); return; }
+  var MONTH='details.month,.df-month,details.di-month,details.hn-month,details.cn-month,'+
+    'details.archive-month,details.month-section,details.m-sec';
+  var BADGE='.count,.cnt,.df-month-cnt,.g-count,.month-count,.hn-meta';
+  function head(m){ return m.querySelector(':scope>summary,:scope>.df-month-hd'); }
+  function yearOf(m){
+    var h=head(m), t=(m.getAttribute('data-month')||'')+' '+(h?h.textContent:'');
+    var r=/(20\d\d)\s*[-\/.년]\s*\d{1,2}/.exec(t); return r?r[1]:'';
+  }
+  function num(m){
+    var h=head(m), b=h&&h.querySelector(BADGE), t=b?b.textContent:(h?h.textContent:'');
+    var r=/([\d,]+)\s*(건|일|개)/.exec(t)||/\(([\d,]+)\)/.exec(t);
+    return r?{n:+r[1].replace(/,/g,''),u:r[2]||'건'}:null;
+  }
+  function months(y){ return [].slice.call(y.children).filter(function(m){return m.matches(MONTH);}); }
+  function shown(m){ return getComputedStyle(m).display!=='none'; }
+  function isOpen(m){
+    return m.tagName==='DETAILS'?m.open:(!m.classList.contains('collapsed')||!!m.closest('.df-searching'));
+  }
+  function setOpen(m,on){ if(m.tagName==='DETAILS') m.open=on; else m.classList.toggle('collapsed',!on); }
+  function sync(y){
+    var ms=months(y).filter(shown), any=ms.some(isOpen), n=0, u='', ok=ms.length>0;
+    ms.forEach(function(m){ var c=num(m); if(c){n+=c.n;u=c.u;} else ok=false; });
+    y.style.display=ms.length?'':'none';
+    y.querySelector('.yr-n').textContent=ok?n.toLocaleString('en-US')+u:ms.length+'개월';
+    if(any&&!y.open){ y.__auto=true; y.open=true; }
+    else if(!any&&y.__auto&&y.open){ y.open=false; }
+  }
+  var years=[], mo=new MutationObserver(function(list){
+    var hit=[];
+    list.forEach(function(r){
+      var e=r.target.nodeType===1?r.target:r.target.parentElement;
+      var y=e&&e.closest?e.closest('.yr-fold'):null;
+      if(y){ if(hit.indexOf(y)<0) hit.push(y); } else hit=years.slice();
+    });
+    hit.forEach(sync);
+  });
+  function make(parent,before,yr){
+    var y=document.createElement('details'), s=document.createElement('summary');
+    y.className='yr-fold'; y.setAttribute('data-year',yr);
+    s.innerHTML='<span>🗂 '+yr+'년</span><span class="yr-n"></span>';
+    y.appendChild(s); parent.insertBefore(y,before); years.push(y);
+    y.addEventListener('toggle',function(){
+      if(!y.open){                     // 사람이 접었다 — 안의 달도 접어 둬야 다음 검색이 다시 펼친다
+        y.__auto=false;
+        months(y).forEach(function(m){ if(isOpen(m)){ m.__yrWas=true; setOpen(m,false);} });
+      }else months(y).forEach(function(m){
+        if(m.__yrWas&&!y.__auto) setOpen(m,true);
+        m.__yrWas=false;
+      });
+    });
+    return y;
+  }
+  function scan(){
+    years=years.filter(function(y){return y.isConnected;});
+    var fresh=[], roots=[];
+    [].slice.call(document.querySelectorAll(MONTH)).forEach(function(m){
+      var p=m.parentNode, yr=yearOf(m), y;
+      if(!yr||p.classList.contains('yr-fold')) return;
+      y=[].slice.call(p.children).filter(function(c){
+        return c.classList.contains('yr-fold')&&c.getAttribute('data-year')===yr;})[0];
+      if(!y){ y=make(p,m,yr); fresh.push(y); }
+      y.appendChild(m);
+      mo.observe(m,{attributes:true,attributeFilter:['open','class','style']});
+      if(head(m)) mo.observe(head(m),{childList:true,characterData:true,subtree:true});
+      if(roots.indexOf(p)<0) roots.push(p);
+    });
+    fresh.forEach(function(y){
+      var prev=y.previousElementSibling;
+      while(prev&&!prev.classList.contains('yr-fold')) prev=prev.previousElementSibling;
+      if(!prev||months(y).some(isOpen)) y.open=true;
+    });
+    roots.concat([document.documentElement,document.querySelector('.wrap')]).forEach(function(r){
+      if(r) mo.observe(r,{attributes:true,attributeFilter:['class']});
+    });
+    years.forEach(sync);
+  }
+  window.__yrFold=scan;
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',scan); else scan();
+})();
+""" + "</script>"
