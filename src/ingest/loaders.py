@@ -11,6 +11,7 @@ import httpx
 import trafilatura
 from pypdf import PdfReader
 from youtube_transcript_api import YouTubeTranscriptApi
+from . import heavy
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +32,10 @@ log = logging.getLogger(__name__)
 # 2 keeps both cores usefully busy while leaving the loop a real share.
 # INGEST_SEM_CAPACITY(3) × URL_WORK_CONCURRENCY(8) could otherwise put
 # ~10 extractions in flight at once.
+#
+# Since 2026-12-31 the PDF loop runs in a child process (heavy.py), whose
+# pool has the same size; this semaphore still guards HWP parsing and the
+# in-process fallback.
 _PDF_EXTRACT_SEM = threading.BoundedSemaphore(
     max(1, int(os.getenv("PDF_EXTRACT_CONCURRENCY", "2"))))
 
@@ -251,6 +256,16 @@ def _rewrite_for_better_fetch(url: str) -> str:
     return url
 
 
+async def _html_job(name: str, empty, *args):
+    """<name>(*args) in the page-reading child (heavy.py); `empty` when the
+    page breaks the parser, so load_url goes on to its next way of reading."""
+    try:
+        return await asyncio.to_thread(heavy.run, "html", name, *args)
+    except (heavy.Died, heavy.JobError) as e:
+        log.warning("page parser: %s", e)
+        return empty
+
+
 async def load_url(url: str, *, free_only: bool = False,
                    ) -> tuple[str, str, str | None, list[str]]:
     """Returns (title, text, hint_summary, outlinks).
@@ -329,9 +344,10 @@ async def load_url(url: str, *, free_only: bool = False,
                 t, b, h = await _load_pdf_from_bytes(r.content, str(r.url))
                 return t, b, h, []
             html = r.text
-        title, body, hint = await asyncio.to_thread(_parse_html, fetch_url, html)
-        links = await asyncio.to_thread(
-            _extract_content_links, html, str(fetch_url))
+        title, body, hint = await _html_job(
+            "_parse_html", ("", "", None), fetch_url, html)
+        links = await _html_job(
+            "_extract_content_links", [], html, str(fetch_url))
     except Exception:
         pass
 
@@ -342,7 +358,7 @@ async def load_url(url: str, *, free_only: bool = False,
     # since load_url is shared, this improves BOTH study notes and the
     # main RAG ingest.
     if _is_js_placeholder(body) and html:
-        dom = await asyncio.to_thread(_extract_dom_body, html)
+        dom = await _html_job("_extract_dom_body", "", html)
         if dom:
             body = dom
 
@@ -352,10 +368,10 @@ async def load_url(url: str, *, free_only: bool = False,
     if _is_js_placeholder(body):
         cffi_html = await _fetch_html_impersonate(fetch_url, headers)
         if cffi_html:
-            c_title, c_body, c_hint = await asyncio.to_thread(
-                _parse_html, fetch_url, cffi_html)
+            c_title, c_body, c_hint = await _html_job(
+                "_parse_html", ("", "", None), fetch_url, cffi_html)
             if _is_js_placeholder(c_body):
-                dom2 = await asyncio.to_thread(_extract_dom_body, cffi_html)
+                dom2 = await _html_job("_extract_dom_body", "", cffi_html)
                 if dom2:
                     c_body = dom2
             if c_body and len(c_body) >= _MIN_BODY_CHARS:
@@ -363,8 +379,8 @@ async def load_url(url: str, *, free_only: bool = False,
                 body = c_body
                 hint = c_hint or hint
                 if not links:
-                    links = await asyncio.to_thread(
-                        _extract_content_links, cffi_html, str(fetch_url))
+                    links = await _html_job(
+                        "_extract_content_links", [], cffi_html, str(fetch_url))
 
     if _is_js_placeholder(body):
         try:
@@ -652,7 +668,8 @@ async def fetch_link_preview(url: str) -> dict:
             html = r.text[:300_000]
     except Exception:
         return {"title": "", "desc": ""}
-    return await asyncio.to_thread(_parse_preview_meta, html)
+    return await _html_job(
+        "_parse_preview_meta", {"title": "", "desc": ""}, html)
 
 
 async def _fetch_youtube_subs_yt_dlp(video_id: str) -> str:
@@ -1168,6 +1185,50 @@ def _looks_like_title(s: str) -> bool:
     return True
 
 
+def _pdf_pages(path: str) -> tuple[int, str, str]:
+    """(pages, metadata title, text + tables) with PyMuPDF. Runs in the
+    heavy.py child."""
+    import fitz  # PyMuPDF
+    doc = fitz.open(path)
+    try:
+        # Per-page text + structured table extraction. find_tables()
+        # surfaces broker-report tables that page.get_text("text") often
+        # serialises as ragged whitespace; appending the structured rows
+        # gives the embedder a cleaner signal AND lets sparse-text pages
+        # cross the auto-OCR threshold without spending Vision tokens.
+        parts: list[str] = []
+        try:
+            # Whole document, not per page. Only matters when this runs in
+            # the bot itself because no child could start.
+            with _PDF_EXTRACT_SEM:
+                for page in doc:
+                    t = page.get_text("text") or ""
+                    tables_text = _extract_pdf_tables(page)
+                    if tables_text:
+                        t = (t + "\n\n[Tables]\n" + tables_text).strip()
+                    parts.append(t)
+        except Exception:
+            parts = []     # a malformed page: load_pdf goes on to pypdf
+        return (doc.page_count, (doc.metadata or {}).get("title") or "",
+                "\n\n".join(parts).strip())
+    finally:
+        doc.close()
+
+
+def _pypdf_text(path: str) -> tuple[int, str, str]:
+    """The same with pypdf, for files PyMuPDF gives no text for."""
+    reader = PdfReader(path)
+    body = "\n\n".join(p.extract_text() or "" for p in reader.pages).strip()
+    return (len(reader.pages),
+            (reader.metadata.title if reader.metadata else "") or "", body)
+
+
+def _pdf_signals(path: str) -> list[dict]:
+    """notes/triage.py's per-page signals, as plain dicts."""
+    from ..notes import triage
+    return triage.page_signals(path)
+
+
 def load_pdf(path: Path, on_stage=None) -> tuple[str, str, str | None, dict | None]:
     """Extract text from a PDF.
 
@@ -1184,54 +1245,19 @@ def load_pdf(path: Path, on_stage=None) -> tuple[str, str, str | None, dict | No
     title = path.stem
     body = ""
     page_count = 0
-    try:
-        import fitz  # PyMuPDF
-        doc = fitz.open(str(path))
+    # Both run in a child process: find_tables() holds the GIL for minutes
+    # on a big report (heavy.py).
+    for job in ("_pdf_pages", "_pypdf_text"):
         try:
-            page_count = doc.page_count
-            meta_title = (doc.metadata or {}).get("title")
-            if meta_title and meta_title.strip() and _looks_like_title(meta_title):
-                title = meta_title.strip()
-            # Per-page text + structured table extraction. find_tables()
-            # surfaces broker-report tables that page.get_text("text") often
-            # serialises as ragged whitespace; appending the structured rows
-            # gives the embedder a cleaner signal AND lets sparse-text pages
-            # cross the auto-OCR threshold without spending Vision tokens.
-            page_parts: list[str] = []
-            # Held for the whole document, not per page: the point is to
-            # cap how many threads are CPU-bound here at once, and a
-            # per-page acquire would let every in-flight PDF interleave
-            # and put us right back at ~10 concurrent extractions.
-            # Covers only this loop — the OCR fallback below has its own
-            # cap (_GLOBAL_OCR_SEM) and must not wait on this one.
-            with _PDF_EXTRACT_SEM:
-                for page in doc:
-                    t = page.get_text("text") or ""
-                    tables_text = _extract_pdf_tables(page)
-                    if tables_text:
-                        t = (t + "\n\n[Tables]\n" + tables_text).strip()
-                    page_parts.append(t)
-            body = "\n\n".join(page_parts).strip()
-        finally:
-            # finally, not a trailing call — an exception mid-extraction
-            # (a malformed page, find_tables() raising) used to skip
-            # doc.close() entirely and leak the file handle, since the
-            # bare `except Exception: body = ""` below only catches AFTER
-            # the fact.
-            doc.close()
-    except Exception:
-        body = ""
-
-    if not body:
-        try:
-            reader = PdfReader(str(path))
-            page_count = page_count or len(reader.pages)
-            pages = [p.extract_text() or "" for p in reader.pages]
-            body = "\n\n".join(pages).strip()
-            if reader.metadata and reader.metadata.title and _looks_like_title(reader.metadata.title):
-                title = reader.metadata.title
-        except Exception:
-            pass
+            n, meta_title, body = heavy.run("pdf", job, os.path.abspath(path))
+        except Exception as e:
+            log.warning("pdf %s: %s failed (%s)", path.name, job, e)
+            continue
+        page_count = page_count or n
+        if meta_title and _looks_like_title(meta_title):
+            title = meta_title.strip()
+        if body:
+            break
 
     ocr_meta: dict | None = None
     if not body:

@@ -519,6 +519,9 @@ reach the buildx child that keeps holding the lock.
   that happened to straddle it read "100%" five times running: the
   dashboard refresh (:57 → :03, 6–7s) force-restarted a healthy bot at
   20:03 KST. Don't go back to a point sample for this check.
+  Since 2026-12-31 it counts the bot PROCESS only (`bot_cpu_usec`), because
+  the page/PDF children below may use a core for minutes while the bot
+  answers normally. The container total is only the fallback.
 - **Universe and KG pages have a rebuild floor** (2026-12-23):
   `UNIVERSE_MIN_GAP_SEC` 3600 (600 until 2026-12-26, owner) / `KG_PAGE_MIN_GAP_SEC` 120. meta.db/kg.db
   counts are in their signatures, so during ingest they rebuilt almost
@@ -631,11 +634,19 @@ before re-diagnosing a stall.)
   the cause — don't batch it first.
 - **Measure by hour, split at the deploy boundary** — not by day, and never
   a cumulative `grep -c` (a 22-day total once passed for "10 stalls").
-- **Every `find_tables()` caller goes through `loaders._PDF_EXTRACT_SEM`**
+- **Web page parsing and PDF text/table extraction run in child processes**
+  (`src/ingest/heavy.py`, 2026-12-31). A burst of ~35 links froze the loop
+  10-13s several times and the CPU watchdog restarted the bot twice that
+  day; the dumps named trafilatura and `find_tables()`. New CPU-heavy
+  parsing in the ingest path = one more name in `heavy._JOBS`, called with
+  `heavy.run`, not `to_thread`. A child that crashed or timed out is never
+  re-run inside the bot (a file that segfaults PyMuPDF would take it down).
+  Don't switch to `multiprocessing`: spawn imports `src.bot` in the child.
+- **Every in-process `find_tables()` caller goes through `loaders._PDF_EXTRACT_SEM`**
   — `notes/triage.py` didn't, so a note PDF ran a third one beside two
   ingest PDFs (11s stalls ×2, 2026-12-07 14:14). Fixed per page. A new
   PyMuPDF/HWP parsing path must take the same semaphore.
-- The remaining stalls are PyMuPDF table extraction. Dropping
+- Before that move the remaining stalls were PyMuPDF table extraction. Dropping
   `PDF_EXTRACT_CONCURRENCY` 2→1 trades PDF ingest speed for fewer stalls:
   **agree it with the user first**, and it is a `.env` value, so a code
   edit alone changes nothing.

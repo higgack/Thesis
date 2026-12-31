@@ -189,6 +189,9 @@ CPU_CONSECUTIVE_NEEDED=5   # auto_pull.sh runs every ~60s → ~5분 연속 과�
 # time from its cgroup and divides the change by the elapsed seconds.
 # Same scale as docker stats (100 = one full core), so the threshold
 # keeps its meaning. State: "<container StartedAt> <usec> <epoch>".
+# Since 2026-12-31 the bot PROCESS is what counts, not the container: web
+# pages and PDFs are read in child processes (src/ingest/heavy.py) that may
+# use a whole core for minutes while the bot itself answers normally.
 CPU_SAMPLE_FILE="/tmp/thesis_cpu_sample"
 CPU_SAMPLE_MIN_SEC=30      # closer than this → too noisy, keep old baseline
 CPU_SAMPLE_MAX_SEC=180     # older than this (deploy/mute gap) → re-baseline
@@ -216,6 +219,24 @@ container_cpu_usec() {
             fi
         done
     fi
+    return 1
+}
+
+# CPU time of the bot process alone (all its threads, no children) in
+# microseconds. The container's first process is docker-init (`init: true`),
+# the bot is its child. Prints nothing and returns 1 when it is not found;
+# the caller then uses the whole container, as before.
+bot_cpu_usec() {
+    local pid p
+    pid=$(timeout 10 docker inspect -f '{{.State.Pid}}' thesis-bot-1 2>/dev/null)
+    case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
+    for p in $(pgrep -P "$pid" 2>/dev/null) "$pid"; do
+        tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q '^[^ ]*python[^ ]* -m src\.bot ' || continue
+        # Fields after "(name) ": 12 = utime, 13 = stime, in ticks.
+        sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null \
+            | awk -v hz="$(getconf CLK_TCK)" 'NF>13{printf "%.0f\n", ($12+$13)*1000000/hz; f=1} END{exit !f}' \
+            && return 0
+    done
     return 1
 }
 
@@ -255,7 +276,13 @@ check_cpu_overload() {
 
     local cpu="" cpu_int count usec now dt p_key="" p_usec="" p_ts=""
     now=$(date +%s)
-    if usec=$(container_cpu_usec) && [ -n "$usec" ]; then
+    # The source is part of the key: the two counters must never be mixed.
+    started_at="bot:${started_at:-?}"
+    if ! usec=$(bot_cpu_usec) || [ -z "$usec" ]; then
+        started_at="all:${started_at#bot:}"
+        usec=$(container_cpu_usec) || usec=""
+    fi
+    if [ -n "$usec" ]; then
         read -r p_key p_usec p_ts 2>/dev/null < "$CPU_SAMPLE_FILE" || true
         case "$p_usec$p_ts" in ''|*[!0-9]*) p_key="" ;; esac
         # Same container (StartedAt) as the baseline → average since then.

@@ -14,7 +14,8 @@ PyMuPDF installed; `extract_signals`/`triage_document` import fitz lazily.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+import os
+from dataclasses import dataclass, field, fields
 from enum import Enum, auto
 from pathlib import Path
 from typing import Optional
@@ -175,28 +176,31 @@ class TriageReport:
         return out
 
 
-def triage_document(path: str | Path, **kw) -> TriageReport:
-    """Open a PDF read-only and triage every page."""
+def page_signals(path: str) -> list[dict]:
+    """extract_signals for every page. find_tables() on each page is the
+    GIL-holding work that froze the bot 11s twice (2026-12-07), so this
+    runs in the ingest child process (ingest/heavy.py). The semaphore only
+    matters when no child could start and it runs in the bot; taken per
+    page, so a long note PDF never holds a slot for minutes."""
     import fitz
-    # extract_signals runs find_tables() on every page — the same GIL-holding
-    # PyMuPDF work loaders.py caps with _PDF_EXTRACT_SEM. This path skipped
-    # the cap, so a note PDF ran a third find_tables beside two ingest PDFs
-    # and froze the bot 11s twice (stall dumps 2026-12-07 14:14/14:15).
-    # Taken per page, so a long note PDF never holds a slot for minutes.
-    # Only caller is notes/channel.py (to_thread, no slot held) — no
-    # re-entry on this non-reentrant semaphore.
-    try:
-        from ..ingest.loaders import _PDF_EXTRACT_SEM as _sem
-    except Exception:
-        import contextlib
-        _sem = contextlib.nullcontext()
-    doc = fitz.open(str(path))
-    results = []
+    from ..ingest.loaders import _PDF_EXTRACT_SEM
+    out = []
+    doc = fitz.open(path)
     try:
         for page in doc:
-            with _sem:
+            with _PDF_EXTRACT_SEM:
                 sig = extract_signals(page)
-            results.append(triage(sig, **kw))
+            out.append({f.name: getattr(sig, f.name)
+                        for f in fields(sig) if f.init})
     finally:
         doc.close()
+    return out
+
+
+def triage_document(path: str | Path, **kw) -> TriageReport:
+    """Open a PDF read-only and triage every page. Raises when the file
+    cannot be read; the caller then uses the full loader."""
+    from ..ingest import heavy
+    results = [triage(PageSignals(**d), **kw)
+               for d in heavy.run("pdf", "_pdf_signals", os.path.abspath(path))]
     return TriageReport(path=str(path), page_count=len(results), results=results)
