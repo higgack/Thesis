@@ -12,6 +12,7 @@ from __future__ import annotations
 import html as _html
 import json
 import os
+import re
 from pathlib import Path
 
 from .. import config
@@ -268,15 +269,29 @@ a.slice(0,st.n).map(function(r){return "<tr class='r' tabindex='0' data-o='"+esc
 '</td><td>'+mon(r.mo)+'</td><td><b>'+X(r.x)+'</b></td><td>'+X(r.now)+'</td><td>'+['m1','m3','m6','m12','off'].map(function(k){return pct(r[k],1)}).join('</td><td>')+
 "</td><td class='w'>"+esc(r.d)+"</td><td class='w'>"+esc(r.cat||'–')+'</td></tr>'+(st.open===r.s?"<tr class='x'><td colspan='"+C.length+"'>"+detail(r)+'</td></tr>':'')}).join('')+'</tbody>';
 $('more').style.display=a.length>st.n?'':'none'}
+var mc=document.createElement('canvas').getContext('2d');function tw(s){mc.font='11px '+getComputedStyle(document.body).fontFamily;return mc.measureText(s).width+1}
 function chart(r){var W=560,H=230,l=40,rt=14,t=22,b=22,n=r.ln.length,T=r.lt[n-1]||1,hi=Math.log(Math.max.apply(null,r.ln)*1.15),lo=Math.log(Math.min.apply(null,r.ln)*.55);
 function x(v){return l+v/T*(W-l-rt)}function y(v){return t+(hi-Math.log(v))/(hi-lo)*(H-t-b)}
-var g='';[.1,1,10,100,1000,10000].forEach(function(v){var q=Math.log(v);if(q>lo&&q<hi)g+="<line x1='"+l+"' x2='"+(W-rt)+"' y1='"+y(v)+"' y2='"+y(v)+"' stroke='var(--border)'"+(v===10?" stroke-dasharray='6 4' stroke-width='1.5'":'')+"/><text x='"+(l-5)+"' y='"+(y(v)+4)+"' text-anchor='end'>"+v+'배</text>'});
+var g='';[.1,1,10,100,1000,10000].forEach(function(v){var q=Math.log(v);if(q>lo&&q<hi)g+="<line x1='"+l+"' x2='"+(W-rt)+"' y1='"+y(v)+"' y2='"+y(v)+"' stroke='var(--border)'"+(v===10?" stroke-dasharray='6 4' stroke-width='1.5'":'')+"/><text x='"+(l-9)+"' y='"+(y(v)+4)+"' text-anchor='end'>"+(v>=1e4?v/1e4+'만':v>=1e3?v/1e3+'천':v)+'배</text>'});
 var t0=Date.parse(r.l0),y0=+r.l0.slice(0,4),y1=y0+Math.ceil(T/365)+1,sp=T>1500?2:1;for(var Y=y0+1;Y<=y1;Y+=sp){var dd=(Date.parse(Y+'-01-01')-t0)/864e5;if(dd<T&&x(dd)<W-24)g+="<text x='"+x(dd)+"' y='"+(H-5)+"' text-anchor='middle'>"+Y+'</text>'}
 var p='';for(var i=0;i<n;i++)p+=(i?'L':'M')+x(r.lt[i]).toFixed(1)+','+y(r.ln[i]).toFixed(1);
-function pt(d,name,a,up){var v=(Date.parse(d)-t0)/864e5,j=0;for(var i=0;i<n;i++)if(Math.abs(r.lt[i]-v)<Math.abs(r.lt[j]-v))j=i;
-return "<circle cx='"+x(r.lt[j])+"' cy='"+y(r.ln[j])+"' r='4.5' fill='var(--accent)' stroke='var(--panel-alt)' stroke-width='2'/><text class='hv' x='"+Math.min(Math.max(x(r.lt[j]),l+16),W-34)+"' y='"+(y(r.ln[j])+(up?-9:17))+"' text-anchor='"+a+"'>"+name+'</text>'}
+function at(d){var v=(Date.parse(d)-t0)/864e5,j=0;for(var i=0;i<n;i++)if(Math.abs(r.lt[i]-v)<Math.abs(r.lt[j]-v))j=i;return [x(r.lt[j]),y(r.ln[j])]}
+/* 글자 자리: 위·아래·왼쪽·오른쪽 가운데 다른 글자·점·선과 가장 덜 겹치는 곳. 10배와 최고가 거의 같은 점이면 한 이름으로 */
+var A=at(r.ach),K=at(r.pk),same=r.pk===r.ach,one=same||Math.abs(A[0]-K[0])+Math.abs(A[1]-K[1])<26,top='최고 '+X(r.x);
+var P=[[K,one?(X(r.x)==='10배'?'10배(최고)':'10배 → '+top):top,1],[at(r.lo),'저점',0]];if(!one)P.push([A,'10배',1]);
+var dots=P.map(function(q){return q[0]}).concat([A]),put=[];
+P.forEach(function(q){var w=tw(q[1]),X0=q[0][0],Y=q[0][1],best=null;
+[[X0-w/2,q[2]?Y-9:Y+18],[X0-w-9,Y+4],[X0+9,Y+4],[X0-w-5,Y-8],[X0+5,Y-8],[X0-w-5,Y+17],[X0+5,Y+17],[X0-w/2,q[2]?Y+18:Y-9]].forEach(function(c,i){
+var L=Math.min(Math.max(c[0],l+3),W-w-2),B={a:L,b:L+w,c:c[1]-10,d:c[1]+3},s=i+Math.abs(L-c[0])*2+(B.c<0||B.d>H-b+2?300:0);
+put.forEach(function(o){if(B.a<o.b+4&&B.b>o.a-4&&B.c<o.d+1&&B.d>o.c-1)s+=1000});
+dots.forEach(function(o){if(o[0]>B.a-6&&o[0]<B.b+6&&o[1]>B.c-6&&o[1]<B.d+6)s+=200});
+for(var i2=1;i2<n;i2++){var ax=x(r.lt[i2-1]),ay=y(r.ln[i2-1]),bx=x(r.lt[i2]),by=y(r.ln[i2]);if(bx<B.a||ax>B.b)continue;
+for(var f=0;f<=1;f+=.25){var fx=ax+(bx-ax)*f,fy=ay+(by-ay)*f;if(fx>B.a-1&&fx<B.b+1&&fy>B.c-1&&fy<B.d+1){s+=12;break}}}
+if(!best||s<best.s)best={s:s,x:L,y:c[1],a:B.a,b:B.b,c:B.c,d:B.d}});
+put.push(best);q[3]=best});
+function dot(q){return "<circle cx='"+q[0]+"' cy='"+q[1]+"' r='4.5' fill='var(--accent)' stroke='var(--panel-alt)' stroke-width='2'/>"}
 return "<svg class='ch' data-o='"+esc(r.s)+"' viewBox='0 0 "+W+' '+H+"' width='100%' role='img' aria-label='저점을 1로 둔 주가 배수, 로그 눈금'>"+g+"<path d='"+p+"' fill='none' stroke='var(--accent)' stroke-width='2' stroke-linejoin='round'/>"+
-pt(r.lo,'저점','middle',0)+pt(r.ach,'10배','end',1)+(r.pk!==r.ach?pt(r.pk,'최고 '+X(r.x),'middle',1):'')+"</svg><div class='note'>저점을 1배로 둔 주봉 종가(로그 눈금)</div>"}
+dot(at(r.lo))+dot(A)+(same?'':dot(K))+P.map(function(q){return "<text class='hv' x='"+q[3].x.toFixed(1)+"' y='"+q[3].y.toFixed(1)+"'>"+q[1]+'</text>'}).join('')+"<g class='cur' style='display:none'><line y1='"+t+"' y2='"+(H-b)+"' stroke='var(--muted)' stroke-dasharray='2 3'/><circle r='3.5' fill='var(--heading)'/></g></svg><div class='note'>저점을 1배로 둔 주봉 종가(로그 눈금)</div>"}
 function more(v){return v>=3?X(v)+'로':Math.round((v-1)*100)+'%'}
 function chg(v){return Math.abs(v-1)<.005?'그대로':v>=3?X(v):pct(v-1,1)}
 function detail(r){var L=[];function add(a,b){L.push('<dt>'+a+'</dt><dd>'+b+'</dd>')}
@@ -366,11 +381,15 @@ K=['mk','s','nm','sec','ind','lo','ach','mo','pk','x','now','m1','m3','m6','m12'
 var s=[H].concat(rows().map(function(r){return K.map(function(k){return k==='fl'?fls(r).map(function(f){return FL[f][0]}).join(', '):k==='acts'?(r.acts||[]).join(', '):r[k]})})).map(function(l){return l.map(function(v){v=v==null?'':String(v);
 if(/^[=+@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'}).join(',')}).join('\r\n');
 var a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+s],{type:'text/csv'}));a.download='tenbagger_'+D.at.slice(0,10)+'.csv';a.click()};
-var tip=$('tip');document.addEventListener('mousemove',function(e){var c=e.target.closest('[data-t]'),s=e.target.closest('svg.ch'),h='';
+var tip=$('tip'),cur=null;document.addEventListener('mousemove',function(e){var c=e.target.closest('[data-t]'),s=e.target.closest('svg.ch'),h='';if(cur){cur.style.display='none';cur=null}
 if(c)h=esc(c.dataset.t);else if(s){var r=R.filter(function(r){return r.s===s.dataset.o})[0],b=s.getBoundingClientRect(),v=((e.clientX-b.left)/b.width*560-40)/506*r.lt[r.lt.length-1],j=0;
 for(var i=0;i<r.lt.length;i++)if(Math.abs(r.lt[i]-v)<Math.abs(r.lt[j]-v))j=i;
-h=new Date(Date.parse(r.l0)+r.lt[j]*864e5).toISOString().slice(0,10)+' · <b>'+X(r.ln[j])+'</b>'}
-tip.style.display=h?'block':'none';if(h){tip.innerHTML=h;tip.style.left=Math.min(e.clientX+12,innerWidth-tip.offsetWidth-8)+'px';tip.style.top=(e.clientY+14)+'px'}});
+h=new Date(Date.parse(r.l0)+r.lt[j]*864e5).toISOString().slice(0,10)+' · <b>'+X(r.ln[j])+'</b>';
+/* 점은 그래프 안에, 값은 그래프 아래에: 축·점 이름을 가리지 않는다 */
+var d=s.querySelector('path').getAttribute('d').slice(1).split('L')[j].split(','),cc=s.querySelector('.cur');cur=cc;cc.style.display='';
+var ln=cc.firstChild,ci=cc.lastChild;ln.setAttribute('x1',d[0]);ln.setAttribute('x2',d[0]);ci.setAttribute('cx',d[0]);ci.setAttribute('cy',d[1])}
+tip.style.display=h?'block':'none';if(h){tip.innerHTML=h;if(s&&!c){var bb=s.getBoundingClientRect(),lx=bb.left+d[0]/560*bb.width-tip.offsetWidth/2;tip.style.left=Math.max(8,Math.min(lx,innerWidth-tip.offsetWidth-8))+'px';tip.style.top=(bb.bottom+tip.offsetHeight+4<innerHeight?bb.bottom+2:Math.max(4,bb.top-tip.offsetHeight-2))+'px'}
+else{tip.style.left=Math.min(e.clientX+12,innerWidth-tip.offsetWidth-8)+'px';tip.style.top=(e.clientY+14)+'px'}}});
 side();draw();
 // still collecting: reload for newer rows, unless the reader is using the page
 if(!D.done){var used=0;['click','input','scroll','keydown'].forEach(function(n){addEventListener(n,function(){used=Date.now()},{passive:true})});
@@ -388,6 +407,16 @@ def _stock_url() -> str:
     this repo is public. Unset = the links go to Yahoo."""
     u = os.getenv("STOCK_DASHBOARD_URL", "").strip()
     return u.rstrip("/") + "/" if u.startswith(("http://", "https://")) else ""
+
+
+def _plain(err: str) -> str:
+    """'대만 상장일 ReadTimeout' in words."""
+    for name, word in ((r"\w*Timeout\w*", "응답이 늦어 끊김"),
+                       (r"HTTP(?:Status)?Error", "접속을 거절함"),
+                       (r"(?:Connect|Connection|Read|RemoteProtocol)Error",
+                        "연결이 끊김")):
+        err = re.sub(rf" {name}(?= ·|$)", f"({word})", err)
+    return err
 
 
 def _progress(d: dict | None) -> str:
@@ -410,7 +439,10 @@ def _progress(d: dict | None) -> str:
     if d["err"]:
         out.append(f"수집 문제: {_esc(d['err'])} (한 시간 안에 다시 시도)"
                    if not d["done"] or "중단" in d["err"] else
-                   f"마지막 수집에서 빠진 것: {_esc(d['err'])}")
+                   f"마지막 수집에서 못 받은 것: {_esc(_plain(d['err']))}. "
+                   "전에 받아 둔 값은 그대로 쓰고, "
+                   + ("몇 시간 안에 이것만 다시 받는다." if d.get("again")
+                      else "다음 일요일 수집 때 다시 받는다."))
     return "".join(f"<div class='warn'>{x}</div>" for x in out)
 
 

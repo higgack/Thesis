@@ -71,9 +71,15 @@ def _each(todo: list, tag: str, fn) -> None:
 
 
 def _json(http, url: str, params: dict | None = None, **kw):
-    for wait in (0, 5, 20):          # TPEx answers 520 now and then
+    waits = (0, 5, 20, 60)
+    for wait in waits:      # TPEx answers 520 now and then, TWSE not at all
         time.sleep(wait)
-        r = http.get(url, params=params, timeout=60, **kw)
+        try:
+            r = http.get(url, params=params, timeout=60, **kw)
+        except Exception:
+            if wait == waits[-1]:
+                raise
+            continue
         if r.status_code < 500:
             break
     r.raise_for_status()

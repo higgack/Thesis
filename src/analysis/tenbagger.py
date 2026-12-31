@@ -1606,6 +1606,7 @@ def build() -> dict:
            "li": sum(f"{r['s']}#list" in seen for r in dated)}
     return {"v": _REP_VER, "redo": redo, "cov": cov, "at": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
             "done": st.get("done_at", ""), "err": st.get("err", ""),
+            "again": owes_again(st),
             "count": count, "base": base, "rows": rows,
             "near": [r for mk in MARKETS
                      for r in [x for x in near if x["mk"] == mk][:60]],
@@ -1629,11 +1630,25 @@ def last_sunday(now: datetime | None = None) -> datetime:
     return d if d <= now else d - timedelta(days=7)
 
 
+_AGAIN = 3           # extra tries a week for the sources that failed
+
+
+def owes_again(st: dict) -> bool:
+    """A figures source failed and has tries left. A stock list is read with
+    the prices only, so it waits for Sunday."""
+    return (any(x and not x.endswith("종목 목록")
+                for x in (st.get("err") or "").split(" · "))
+            and int(st.get("tries") or 0) < _AGAIN)
+
+
 def due() -> bool:
-    """A round is owed: never finished, none since last Sunday, or a market
-    was added since."""
+    """A round is owed: never finished, none since last Sunday, a market was
+    added since, or a source failed three hours ago (that run asks only for
+    what is missing)."""
     st = get_state()
-    return (float(st.get("done") or 0) < last_sunday().timestamp()
+    done = float(st.get("done") or 0)
+    return (done < last_sunday().timestamp()
+            or (done < time.time() - 3 * 3600 and owes_again(st))
             or st.get("listed") != _LISTED or st.get("finver") != _FIN_VER
             or st.get("pxver") != _PX_VER)
 
@@ -1739,19 +1754,27 @@ def run() -> None:
           ThreadPoolExecutor(16) as ex):
         figs = _Figures(ex, web)
         # Prices already read this week (only a figures source is new)?
-        if (float(st.get("done") or 0) < last_sunday().timestamp()
-                or st.get("listed") != _LISTED
-                or st.get("pxver") != _PX_VER):
+        whole = (float(st.get("done") or 0) < last_sunday().timestamp()
+                 or st.get("listed") != _LISTED
+                 or st.get("pxver") != _PX_VER)
+        if whole:
             _round_prices(yh, web, figs)
+        # Only sources that failed are owed: ask nothing of the others.
+        miss = ("" if whole or st.get("finver") != _FIN_VER
+                or "중단" in (st.get("err") or "") else st.get("err") or "")
+        if miss:
+            figs.ALL = {k: f for k, f in figs.ALL.items() if k in miss}
         figs.start()
         from . import tenbagger_shares as shares
         errs = [_figures("야후 분할 목록", shares.splits, yh)]
         errs += figs.finish()
-        errs.append(_figures("야후 보충", update_yahoo_fin, yh))
+        if not miss or "야후 보충" in miss:
+            errs.append(_figures("야후 보충", update_yahoo_fin, yh))
     errs += [f"{MARKETS[mk]['name']} 종목 목록"
              for mk in (get_state().get("bad") or "").split(",") if mk in MARKETS]
     set_state(done=time.time(), finver=_FIN_VER, pxver=_PX_VER,
               err=" · ".join(filter(None, errs)),
+              tries=0 if whole else int(st.get("tries") or 0) + 1,
               done_at=datetime.now(KST).strftime("%Y-%m-%d %H:%M"))
     rep = publish()
     log.info("done: %d tenbaggers, %s", len(rep["rows"]), rep["count"])
