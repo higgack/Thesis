@@ -34,6 +34,52 @@ AUDIT = {**META, "equity_curve": [
 
 
 class FinanceTests(unittest.TestCase):
+    def test_optional_packages_and_local_aggregate(self):
+        result = finance.run("aggregate", {
+            **META,
+            "metric": "avg",
+            "rows": [
+                {"date": "2026-12-28", "value": 100},
+                {"date": "2026-12-29", "value": 102},
+                {"date": "2026-12-30", "value": 101},
+            ],
+        })
+        self.assertEqual(result["value"], 101)
+        self.assertEqual(result["observations"], 3)
+
+    def test_pyportfolioopt_local_optimizer(self):
+        result = finance.run("optimize", {
+            **META,
+            "objective": "max_sharpe",
+            "risk_free_rate": 0.04,
+            "expected_returns": {"A": 0.12, "B": 0.08, "C": 0.06},
+            "covariance": {
+                "A": {"A": 0.040, "B": 0.010, "C": 0.005},
+                "B": {"A": 0.010, "B": 0.025, "C": 0.008},
+                "C": {"A": 0.005, "B": 0.008, "C": 0.020},
+            },
+        })
+        self.assertEqual(set(result["weights"]), {"A", "B", "C"})
+        self.assertAlmostEqual(sum(result["weights"].values()), 1.0, places=4)
+
+    def test_quantstats_local_analytics(self):
+        result = finance.run("analytics", {
+            **META,
+            "returns": [0.01, -0.02, 0.015, 0.005, -0.003],
+        })
+        self.assertEqual(result["observations"], 5)
+        self.assertIn("sharpe", result)
+        self.assertIn("외부 가격", result["warnings"][0])
+
+    def test_sec_requires_manual_identity_and_rejects_missing(self):
+        with self.assertRaises(ValueError):
+            finance.run("sec", {
+                **META,
+                "ticker": "AAPL",
+                "form": "10-K",
+                "limit": 5,
+            })
+
     def test_dcf_gross_debt_wacc_bridge_and_sensitivity(self):
         result = finance.run("dcf", DCF)
         wacc = (1000 * .1 + 200 * .05 * .75) / 1200

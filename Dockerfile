@@ -40,8 +40,8 @@ RUN pip install --upgrade pip && \
 COPY pyproject.toml ./
 # Project deps in their own layer: re-runs when pyproject.toml changes,
 # but never re-downloads torch above.
-RUN if [ "$WITH_LOCAL_MODELS" = "1" ]; then pip install ".[local-models]"; \
-    else pip install .; fi
+RUN if [ "$WITH_LOCAL_MODELS" = "1" ]; then pip install ".[local-models,finance-tools]"; \
+    else pip install ".[finance-tools]"; fi
 
 COPY src ./src
 

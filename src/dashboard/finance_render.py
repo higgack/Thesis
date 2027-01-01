@@ -59,6 +59,37 @@ SAMPLES = {
         }],
         "train_end": "2026-12-28", "test_start": "2026-12-29",
     },
+    "sec": {
+        "source": "SEC EDGAR — 사용자 명시 조회", "as_of": "2027-01-01",
+        "currency": "USD", "unit": "공시 1건",
+        "identity": "Example Research <research@example.com>",
+        "ticker": "AAPL", "form": "10-K", "limit": 5,
+    },
+    "optimize": {
+        "source": "가상 예시 — 실제 기대수익과 공분산으로 교체", "as_of": "2027-01-01",
+        "currency": "USD", "unit": "비중 합계",
+        "objective": "max_sharpe", "risk_free_rate": 0.04,
+        "expected_returns": {"A": 0.12, "B": 0.08, "C": 0.06},
+        "covariance": {
+            "A": {"A": 0.040, "B": 0.010, "C": 0.005},
+            "B": {"A": 0.010, "B": 0.025, "C": 0.008},
+            "C": {"A": 0.005, "B": 0.008, "C": 0.020},
+        },
+    },
+    "analytics": {
+        "source": "가상 예시 — 실제 일별 수익률로 교체", "as_of": "2027-01-01",
+        "currency": "USD", "unit": "일별 비율",
+        "returns": [0.01, -0.02, 0.015, 0.005, -0.003],
+    },
+    "aggregate": {
+        "source": "가상 예시 — 실제 시계열로 교체", "as_of": "2027-01-01",
+        "currency": "USD", "unit": "관측값",
+        "metric": "avg", "rows": [
+            {"date": "2026-12-28", "value": 100},
+            {"date": "2026-12-29", "value": 102},
+            {"date": "2026-12-30", "value": 101},
+        ],
+    },
 }
 
 _JS = r"""
@@ -113,7 +144,11 @@ def _page(token: str) -> str:
         "자료는 기존 명령 처리 DB에 기록되므로 민감한 개인정보를 넣지 마세요.</p>"
         "<label for='kind'>계산 종류</label> <select id='kind'>"
         "<option value='dcf'>DCF 가치평가</option><option value='risk'>포트폴리오 위험</option>"
-        "<option value='audit'>백테스트 감사</option></select>"
+        "<option value='audit'>백테스트 감사</option>"
+        "<option value='sec'>SEC 공시 조회</option>"
+        "<option value='optimize'>포트폴리오 최적화</option>"
+        "<option value='analytics'>수익률 분석</option>"
+        "<option value='aggregate'>시계열 집계</option></select>"
         "<button id='sample' type='button'>가상 예시 불러오기</button>"
         "<label for='input'>입력 JSON (비율 10% = 0.10)</label>"
         "<textarea id='input' spellcheck='false'></textarea>"
@@ -130,6 +165,9 @@ def _page(token: str) -> str:
         "UTF-8 바이트의 SHA256입니다. 제출한 snapshot과 실제 실행 입력의 일치나 "
         "미래정보 사용 여부는 검증하지 않습니다. 체결일은 executed_at의 현지 날짜이므로 "
         "자산 곡선 날짜의 시간대와 맞춰야 합니다.</p>"
+        "<p>SEC 조회는 identity와 ticker/form/limit를 입력해 명시 호출할 때만 실행합니다. "
+        "최적화는 기대수익과 공분산 제출값만 사용하고, 수익률 분석은 외부 가격 수집 없이 "
+        "QuantStats 지표를 계산하며, 시계열 집계는 메모리 DuckDB에서만 처리합니다.</p>"
         "</details>"
         f"<script>{script}</script><script src='/{t}/console.js' defer></script></body></html>"
     )

@@ -17,8 +17,12 @@ GUIDE = """금융검증 (₩0 · 외부 API/LLM/주문 없음)
 DCF: 예상 비차입 FCF → 총부채 기준 WACC → 기업·주주가치와 민감도
 위험: 고정 비중 일별 재조정 모형의 낙폭·변동성·과거 VaR/ES
 백테스트 감사: 정보 공개·신호·체결 순서, 비용, 스냅샷, 학습/평가 분리
+SEC 조회: edgartools로 명시 호출된 회사의 공시 목록만 조회
+포트폴리오 최적화: PyPortfolioOpt의 Markowitz/최대샤프·최소분산
+수익률 분석: QuantStats 핵심 지표 (외부 가격 수집 없음)
+시계열 집계: DuckDB를 이용한 로컬 행 집계
 출처·기준일·통화·단위는 필수. 실제값과 전망은 직접 확인해야 합니다.
-/finance dcf|risk|audit <JSON>
+/finance dcf|risk|audit|sec|optimize|analytics|aggregate <JSON>
 대시보드 금융검증에서 입력 예시를 불러와 실제 자료로 바꿔 실행하세요.
 가상 예시는 투자 판단에 쓸 수 없으며 감사 결과는 완전 검증을 뜻하지 않습니다."""
 
@@ -281,12 +285,192 @@ def audit(data: dict) -> dict:
     })
 
 
+def sec(data: dict) -> dict:
+    meta = _metadata(data)
+    ticker = data.get("ticker")
+    form = data.get("form")
+    identity = data.get("identity")
+    limit = data.get("limit", 5)
+    if not isinstance(ticker, str) or not ticker.strip():
+        raise ValueError("ticker: 조회할 종목 코드가 필요합니다")
+    if not isinstance(form, str) or not form.strip():
+        raise ValueError("form: 조회할 공시 양식이 필요합니다")
+    if not isinstance(identity, str) or not identity.strip():
+        raise ValueError("identity: SEC가 요구하는 이름과 이메일이 필요합니다")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+        raise ValueError("limit: 1~20개 공시")
+    try:
+        from edgar import Company, set_identity
+    except ImportError as exc:
+        raise ValueError("edgartools가 배포 이미지에 설치되지 않았습니다") from exc
+    set_identity(identity.strip())
+    company = Company(ticker.strip().upper())
+    filings = company.get_filings(form=form.strip().upper())
+    latest = filings.latest(limit)
+    if not isinstance(latest, (list, tuple)):
+        latest = [latest]
+    rows = []
+    for filing in latest:
+        if filing is None:
+            continue
+        rows.append({
+            "accession": getattr(filing, "accession_number", None),
+            "form": getattr(filing, "form", form.strip().upper()),
+            "filing_date": str(getattr(filing, "filing_date", "")),
+            "report_date": str(getattr(filing, "report_date", "") or ""),
+            "url": getattr(filing, "filing_url", None),
+        })
+    if not rows:
+        raise ValueError("조회된 공시가 없습니다")
+    return _finite_result({
+        "kind": "sec", **meta, "ticker": ticker.strip().upper(),
+        "form": form.strip().upper(), "filings": rows,
+        "warnings": [
+            "SEC EDGAR에 명시 호출로만 접속했다",
+            "공시 목록의 원문 대조·재무 숫자 추출은 미검증",
+            "identity와 요청 빈도는 SEC 이용정책을 준수해야 한다",
+        ],
+    })
+
+
+def optimize(data: dict) -> dict:
+    meta = _metadata(data)
+    objective = data.get("objective", "max_sharpe")
+    if objective not in ("max_sharpe", "min_volatility"):
+        raise ValueError("objective: max_sharpe 또는 min_volatility")
+    expected = data.get("expected_returns")
+    covariance = data.get("covariance")
+    if not isinstance(expected, dict) or not expected:
+        raise ValueError("expected_returns: 종목별 기대수익 객체가 필요합니다")
+    if not isinstance(covariance, dict):
+        raise ValueError("covariance: 종목 간 공분산 객체가 필요합니다")
+    try:
+        import pandas as pd
+        from pypfopt import EfficientFrontier
+    except ImportError as exc:
+        raise ValueError("PyPortfolioOpt가 배포 이미지에 설치되지 않았습니다") from exc
+    names = list(expected)
+    if any(k not in covariance for k in names):
+        raise ValueError("covariance에 모든 기대수익 종목이 필요합니다")
+    er = pd.Series({k: _number(v, f"expected_returns.{k}") for k, v in expected.items()})
+    cov_rows = {}
+    for row_name in names:
+        row = covariance.get(row_name)
+        if not isinstance(row, dict):
+            raise ValueError("covariance: 각 행은 객체여야 합니다")
+        cov_rows[row_name] = {
+            k: _number(row.get(k), f"covariance.{row_name}.{k}")
+            for k in names
+        }
+    cov = pd.DataFrame(cov_rows).T
+    if not cov.index.tolist() == names or not cov.columns.tolist() == names:
+        raise ValueError("covariance 행과 열이 expected_returns와 일치해야 합니다")
+    ef = EfficientFrontier(er, cov)
+    if objective == "max_sharpe":
+        risk_free = _rate(data.get("risk_free_rate", 0), "risk_free_rate")
+        ef.max_sharpe(risk_free_rate=risk_free)
+        performance = ef.portfolio_performance(
+            verbose=False, risk_free_rate=risk_free)
+    else:
+        ef.min_volatility()
+        performance = ef.portfolio_performance(verbose=False)
+    weights = ef.clean_weights()
+    return _finite_result({
+        "kind": "optimize", **meta, "objective": objective,
+        "weights": {k: float(v) for k, v in weights.items()},
+        "expected_annual_return": float(performance[0]),
+        "annual_volatility": float(performance[1]),
+        "sharpe_ratio": float(performance[2]),
+        "warnings": [
+            "과거 공분산·가정된 기대수익을 사용한 수학적 최적화",
+            "거래비용·세금·유동성·추정오차·재조정 실현성은 미반영",
+            "투자 권고가 아니라 제출 자료의 프로토타입 계산",
+        ],
+    })
+
+
+def analytics(data: dict) -> dict:
+    meta = _metadata(data)
+    values = data.get("returns")
+    if not isinstance(values, list) or not 2 <= len(values) <= 10000:
+        raise ValueError("returns: 2~10000개 일별 수익률이 필요합니다")
+    returns = []
+    for i, value in enumerate(values):
+        returns.append(_number(value, f"returns.{i}"))
+    try:
+        import pandas as pd
+        import quantstats as qs
+    except ImportError as exc:
+        raise ValueError("QuantStats가 배포 이미지에 설치되지 않았습니다") from exc
+    end = date.fromisoformat(meta["as_of"])
+    index = pd.date_range(end=end, periods=len(returns), freq="D")
+    series = pd.Series(returns, index=index, dtype="float64")
+    result = {
+        "kind": "analytics", **meta, "observations": len(returns),
+        "sharpe": float(qs.stats.sharpe(series)),
+        "sortino": float(qs.stats.sortino(series)),
+        "cagr": float(qs.stats.cagr(series)),
+        "volatility": float(qs.stats.volatility(series)),
+        "max_drawdown": float(qs.stats.max_drawdown(series)),
+        "warnings": [
+            "외부 가격·Yahoo 수집을 사용하지 않고 제출된 수익률만 계산",
+            "수익률 관측 주기와 무위험이자율 가정은 별도 확인 필요",
+            "과거 지표는 미래 성과를 보장하지 않음",
+        ],
+    }
+    return _finite_result(result)
+
+
+def aggregate(data: dict) -> dict:
+    meta = _metadata(data)
+    rows = _rows(data.get("rows"), "rows", 1)
+    metric = data.get("metric", "avg")
+    if metric not in ("avg", "sum", "min", "max", "count"):
+        raise ValueError("metric: avg, sum, min, max, count 중 하나")
+    try:
+        import duckdb
+    except ImportError as exc:
+        raise ValueError("DuckDB가 배포 이미지에 설치되지 않았습니다") from exc
+    conn = duckdb.connect(database=":memory:")
+    conn.execute("CREATE TABLE series(date DATE, value DOUBLE)")
+    payload = []
+    for i, row in enumerate(rows):
+        date_text = row.get("date")
+        if not isinstance(date_text, str):
+            raise ValueError(f"rows.{i}.date: YYYY-MM-DD 날짜가 필요합니다")
+        date.fromisoformat(date_text)
+        payload.append((date_text, _number(row.get("value"), f"rows.{i}.value")))
+    conn.executemany("INSERT INTO series VALUES (?, ?)", payload)
+    sql = {
+        "avg": "SELECT AVG(value), COUNT(*) FROM series",
+        "sum": "SELECT SUM(value), COUNT(*) FROM series",
+        "min": "SELECT MIN(value), COUNT(*) FROM series",
+        "max": "SELECT MAX(value), COUNT(*) FROM series",
+        "count": "SELECT COUNT(*), COUNT(*) FROM series",
+    }[metric]
+    value, count = conn.execute(sql).fetchone()
+    conn.close()
+    return _finite_result({
+        "kind": "aggregate", **meta, "metric": metric,
+        "value": float(value), "observations": int(count),
+        "warnings": ["메모리 DuckDB로 제출된 행만 집계", "원본 누락·데이터 품질은 미검증"],
+    })
+
+
 def run(kind: str, data: dict) -> dict:
     if not isinstance(data, dict):
         raise ValueError("입력은 JSON 객체여야 합니다")
-    handlers = {"dcf": dcf, "risk": risk, "audit": audit}
+    handlers = {
+        "dcf": dcf,
+        "risk": risk,
+        "audit": audit,
+        "sec": sec,
+        "optimize": optimize,
+        "analytics": analytics,
+        "aggregate": aggregate,
+    }
     if kind not in handlers:
-        raise ValueError("종류는 dcf, risk, audit 중 하나입니다")
+        raise ValueError("종류는 dcf, risk, audit, sec, optimize, analytics, aggregate 중 하나입니다")
     try:
         return handlers[kind](data)
     except (OverflowError, ZeroDivisionError) as exc:
@@ -328,6 +512,32 @@ def report(result: dict) -> str:
         for row in result["sensitivity"]:
             cells = " / ".join("불가" if p is None else f"{p:.2f}" for p in row["price"])
             lines.append(f"{row['wacc']:.1%}: {cells}")
+    if "filings" in result:
+        lines += ["", f"SEC 공시: {result['ticker']} · {result['form']}"]
+        for filing in result["filings"]:
+            lines.append(
+                " / ".join(str(filing[k]) for k in ("filing_date", "report_date", "form", "accession")
+                           if filing.get(k)))
+    if "weights" in result:
+        lines += ["",
+                  "최적 비중: " + " / ".join(
+                      f"{name} {weight:.2%}" for name, weight in result["weights"].items())]
+        for key, label in (("expected_annual_return", "예상 연수익"),
+                           ("annual_volatility", "연변동성"),
+                           ("sharpe_ratio", "샤프비율")):
+            if key in result:
+                rendered = f"{result[key]:.4f}" if key == "sharpe_ratio" else f"{result[key]:.2%}"
+                lines.append(f"{label}: {rendered}")
+    if "sharpe" in result:
+        lines += ["",
+                  f"Sharpe: {result['sharpe']:.4f}",
+                  f"Sortino: {result['sortino']:.4f}",
+                  f"CAGR: {result['cagr']:.2%}",
+                  f"변동성: {result['volatility']:.2%}",
+                  f"최대낙폭: {result['max_drawdown']:.2%}"]
+    if "metric" in result:
+        lines += ["", f"DuckDB 집계: {result['metric']} = {result['value']:,.4f}",
+                  f"관측 수: {result['observations']}"]
     lines += ["", "오류·한계"]
     lines += ["⚠ " + x for x in result.get("issues", []) + result["warnings"]]
     return "\n".join(lines)
