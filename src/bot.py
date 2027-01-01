@@ -2214,7 +2214,7 @@ async def _await_interactive_idle(
 
 _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 
-<b>【1. 대시보드】</b> Auth·다크19~07·⌨️명령창 Ctrl+K
+<b>【1. 대시보드】</b> Auth·⌨️ Ctrl+K
 📊 Q&amp;A http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/
 🕸 KG http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/kg/
 📚 Wiki http://136.115.27.77:8082/1e68e9fae4e6fb1f8298bdee768eb73b/wiki/
@@ -2230,7 +2230,7 @@ _HELP_TEXT = """<b>🧠 SECOND BRAIN 봇</b>
 📋 <b>조회</b>
   /find &lt;kw&gt; [N=50] · /find_all &lt;kw&gt;(최대 500)
   /show &lt;id|kw&gt;(본문+[🌐 번역]) · /recent [N]
-  /stats · /status · /usage · /cost · /eval · /eval_seed
+  /stats · /status · /usage · /cost · /eval · /eval_seed · /finance
 
 💬 <b>대화</b>
   /reset · /deep &lt;질문&gt;(깊게)
@@ -2999,7 +2999,21 @@ KIND IR자료실(kind.krx.co.kr)은 클라우드 IP를 막아서(403) <b>집 PC<
 
 <b>명령어</b>
 • <b>/compass</b> 대시보드 주소
-• <b>/compass &lt;질문&gt;</b> 질문을 미리 채운 화면 링크. 예: <code>/compass 하이브리드 본딩에서 보이드가 생기는 원인</code>"""
+• <b>/compass &lt;질문&gt;</b> 질문을 미리 채운 화면 링크. 예: <code>/compass 하이브리드 본딩에서 보이드가 생기는 원인</code>
+
+═══════════════════════════════════════
+<b>🧮 20. 금융검증</b>
+═══════════════════════════════════════
+<b>목적</b>: 입력 자료로 DCF 가치평가·포트폴리오 위험·백테스트 원장을 검사한다.
+<b>비용</b>: ₩0. 외부 API·LLM·주문 없음. 기존 ingest와 분리된 계산.
+<b>사용법</b>: 대시보드 Archive → 🧮 금융검증 → 종류 선택 → 가상 예시를 실제 자료로 바꿔 「계산하기」.
+• <b>/finance</b> 사용법·화면 주소
+• <b>/finance dcf|risk|audit &lt;JSON&gt;</b> 같은 계산 (4000자 이하)
+DCF는 1~10년 예상 비차입 FCF와 자본비용·부채·현금·주식수. 총부채로 WACC를 계산하고 현금은 주주가치에 더한다.
+위험은 모든 종목의 공통 거래일 가격·비중. 일별 재조정·현금이자 0 모형이며 미래 손실 상한이 아니다.
+감사는 공개시각 ≤ 신호 &lt; 체결, 비용·스냅샷 SHA256·학습/평가 분리를 검사한다.
+출처·기준일·통화·단위 필수. 원문 대조·자동 재무 수집·Excel 생성·실거래 엔진은 포함하지 않음.
+검사 누락은 미검증, 잘못된 입력은 오류. 가상 예시·미검증 결과를 투자 판단에 쓰지 말 것."""
 
 
 async def cmd_guide_lookup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -15820,7 +15834,7 @@ async def _dash_query_worker(ctx: "ContextTypes.DEFAULT_TYPE") -> None:
                 parts = q[1:].split()
                 cmd = (parts[0].split("@", 1)[0].lower() if parts else "")
                 args = parts[1:]
-                raw_override = ""
+                raw_override = q if cmd == "finance" else ""
                 m_show = _SHOW_ID_RE.match(q)
                 if m_show:
                     cmd, args, raw_override = "show_id", [], q
@@ -16177,6 +16191,11 @@ def main():
         _alpha_tg.register(app)
     except Exception:
         log.exception("alpha-lab handler registration failed (non-fatal)")
+    try:
+        from .analysis import finance_tg as _finance_tg
+        _finance_tg.register(app)
+    except Exception:
+        log.exception("finance handler registration failed (non-fatal)")
     # 🔟 텐배거: /tenbagger + the weekly collector process (₩0).
     try:
         from .analysis import tenbagger_job as _ten_job
