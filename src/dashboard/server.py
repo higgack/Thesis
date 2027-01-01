@@ -307,6 +307,9 @@ class Handler(SimpleHTTPRequestHandler):
         if mis:
             self._handle_ingest_status(mis.group(1), int(mis.group(2)))
             return
+        if parsed.path == "/relay/ntis":
+            self._handle_ntis_relay(parse_qs(parsed.query))
+            return
         mip = _IR_SCRIPT_RE.match(parsed.path)
         if mip:
             # Token-only like the upload it pairs with (the PC has no
@@ -806,6 +809,43 @@ class Handler(SimpleHTTPRequestHandler):
             self._send_json({"error": f"큐 오류: {e}"}, 500, cors=True)
             return
         self._send_json({"id": rid, "target": target}, cors=True)
+
+    def _handle_ntis_relay(self, qs: dict):
+        """GET /relay/ntis?q=&n= with X-Relay-Key = NTIS_API_KEY.
+
+        NTIS answers registered IPs only (2027-01-01) and 연구나침반 runs on
+        Cloud Run, which has no fixed one, so its project search leaves from
+        here. One fixed address, one search: not a general proxy."""
+        from urllib.parse import urlencode
+        from urllib.request import Request, urlopen
+        key = os.getenv("NTIS_API_KEY", "").strip()
+        given = (self.headers.get("X-Relay-Key") or "").strip()
+        if not key or not _eq(given, key):
+            self.send_error(403, "forbidden")
+            return
+        q = (qs.get("q") or [""])[0].strip()[:200]
+        n = (qs.get("n") or ["20"])[0]
+        n = min(max(int(n), 1), 50) if re.fullmatch(r"[0-9]{1,3}", n) else 20
+        if not q:
+            self.send_error(400, "q is empty")
+            return
+        url = "https://www.ntis.go.kr/rndopen/openApi/public_project?" + urlencode({
+            "apprvKey": key, "userId": "", "collection": "project", "SRWR": q,
+            "searchFd": "", "addQuery": "", "searchRnkn": "",
+            "startPosition": 1, "displayCnt": n})
+        try:
+            with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}),
+                         timeout=20) as r:
+                body = r.read(5_000_000)
+        except Exception as e:      # the URL holds the key: log the type only
+            log.warning("ntis relay failed: %s", type(e).__name__)
+            self.send_error(502, "ntis did not answer")
+            return
+        self.send_response(200)
+        self.send_header("content-type", "application/xml; charset=utf-8")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _handle_ir_upload(self, token: str):
         """Park one KIND IR PDF sent by the owner's PC script. Token-gated

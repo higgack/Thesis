@@ -1169,6 +1169,11 @@ as 「근거나침반」, the name in the application form).
   A later public release uses the user's own API key.
 - `COMPASS_URL` in `.env` = the private address, written by `my.sh`. It is a
   secret; never put it in this repo. Unset = the public site.
+- **NTIS answers registered IPs only** (2027-01-01: 「접근 허용 IP가 아닙니다」) and
+  Cloud Run has no fixed IP, so the app's NTIS search goes through
+  `/relay/ntis` on the dashboard server (`NTIS_RELAY` there; same key on both
+  sides). If this VM's IP changes, change it in the NTIS 활용신청 too: the key dates
+  from May 2026, before the June move (most likely the old IP, not checked).
 - The page only FRAMES the site (`config.COMPASS_URL`). Don't copy the app's code in
   here, and don't publish it in this repo (public, contest still running)
   without the owner's OK.
