@@ -11,12 +11,12 @@ drifting apart (consolidated 2026-08-09; previously this file and
 never loads it is missing a rule it is expected to follow. Everywhere
 else `AGENTS.md` wins — see its `## Branch / push policy`.
 
-## 금융검증 인계 (2027-01-02)
+## 금융검증·스킬 인계 (2027-01-02)
 
 개인 Claude의 사용량 한도로 중단된 금융 분석 요청을 사용자가 Copilot에
 맡겼다. Copilot이 수동 입력 DCF·포트폴리오 위험 계산·백테스트 원장
-부분 감사를 구현했다. 상세 범위와 미구현 사항은 `HANDOFF.md` 맨 위를
-읽고, 실제 반영 상태는 git 이력과 VM 알림으로 확인한다.
+부분 감사를 구현하고 프로젝트 스킬을 설치했다. 상세 범위·스킬 출처·주의사항은
+`HANDOFF.md` 맨 위를 읽고, 실제 반영 상태는 git 이력과 VM 알림으로 확인한다.
 
 @AGENTS.md
 

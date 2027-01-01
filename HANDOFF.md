@@ -1,4 +1,37 @@
-# 최근 인계 — 2027-01-02: 금융 분석
+# 최근 인계 — 금융 분석과 프로젝트 스킬
+
+## 스킬 설치 — Copilot 작업
+
+개인 Claude의 사용량 한도로 중단된 스킬 검토를 Copilot이 이어받아 현재
+작업 트리의 `.claude/skills/`에 프로젝트 스킬을 설치했다. 개인 Claude의
+대화에 직접 전달하거나 읽음을 확인한 것은 아니다. **미커밋 작업 트리만으로는
+다른 기기·별도 작업 트리에 자동 전달되지 않는다.** Git 이력과 실제 파일을
+확인한 뒤 이어서 작업한다.
+
+| 순서 | 스킬 | 출처 고정 커밋 |
+|---|---|---|
+| 1–2 | `pdf`, `xlsx` | `anthropics/skills` `719bc4d770751e89b8937629f83a2f87bcdef070` |
+| 3 | `porters-five-forces` | `phuryn/pm-skills` `9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef` |
+| 4 | `agent-security-hardening` | `affaan-m/ECC` `d2ea884e813acaef74362f09a53f4a5d6626ecdd` |
+| 5–6 | `thesis-advisor`, `business-report` | `genspark-ai/genoffice` `bee95dc63fa643bc4962975a9fde153b3fd2f2aa` |
+| 조건부 | `mcp-builder` | `anthropics/skills` `719bc4d770751e89b8937629f83a2f87bcdef070` |
+
+MCP 빌더는 기존 Python MCP 서버 유지보수 참고용이다. 외부 평가 스크립트는
+Anthropic API를 호출하므로 실행하거나 자료를 외부에 보내지 않았다. 저장소
+MCP는 읽기 전용이며 쓰기 도구와 Chroma는 사전 승인 없이 추가하지 않는다.
+PDF·엑셀 스크립트와 LibreOffice·기타 의존성은 실행하거나 설치하지 않았다.
+설치 전 스킬 지침과 스크립트의 주요 동작을 점검했지만 전체 보안 감사나 실제
+문서 생성·Claude의 인식은 미검증이다. 외부 스킬은 참고 지침일 뿐 저장소와
+상위 규칙을 덮어쓰지 못한다. `pdf`·`xlsx`는 기존 문서 변환 스킬과 겹치므로
+기존 필수 변환 절차를 우선 지킨다. `agent-security-hardening`의 64자 예시
+제한은 이 저장소의 요구사항으로 검증된 것이 아니다.
+
+`prompt-engineering`은 근거 없는 성능 수치와 추론 공개 유도, 기존 지침과의
+중복 때문에 보류했다. `understand*`는 플러그인 빌드·비용, OfficeCLI 계열은
+별도 프로그램, 일부 슬라이드 도구는 외부 서비스가 필요해 설치하지 않았다.
+사용 시 해당 의존성과 데이터 전송 여부를 먼저 확인한다.
+
+## 금융 분석 — 2027-01-02
 
 사용자가 Claude 개인 구독 한도 소진으로 중단된 금융 분석 요청을 Copilot에
 맡겼다. X 게시글의 Anthropic 금융 스킬·GS Quant·Vibe-Trading·EdgarTools·
