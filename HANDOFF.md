@@ -1,5 +1,34 @@
 # 최근 인계 — 금융 분석과 프로젝트 스킬
 
+## 연구 스킬 추가 — Copilot 작업 (2027-01-02)
+
+사용자가 요청한 14개를 검토해 다음 9개를 프로젝트 에이전트 스킬로
+추가했다. **봇의 논문 검색 기능을 새로 구현한 것은 아니다.**
+개인 Claude 대화에 직접 전달하거나 읽음을 확인하지 못했으며, 이 인계는
+해당 작업 트리가 반영된 저장소를 읽을 때 보인다.
+
+| 스킬 | 출처 고정 커밋 |
+|---|---|
+| `literature-review`, `citation-management`, `hypothesis-generation`, `exploratory-data-analysis`, `peer-review`, `scientific-critical-thinking`, `scientific-brainstorming`, `paper-lookup` | `K-Dense-AI/scientific-agent-skills` `cf1d86a151032053f89089b79f24642240b754cb` |
+| `deepread` | `alirezarezvani/claude-skills` `7c0ac67af0f9f4043685519f9913c84b31fc658e` |
+
+모두 MIT 라이선스 원문을 포함한다. 설치 도구의 출처 메타데이터 외에
+8개 K-Dense 스킬의 `SKILL.md`에 프로젝트 안전 규칙을 추가했고,
+`paper-lookup`의 `.env` 읽기 지침을 제거했다. 원본 파일은 수정 전에 고정
+버전과 대조했다. 비밀·미공개 연구·코드를 외부에 보내지 않고, 유료
+서비스와 추가 패키지를 자동 설치·호출하지 않는다. 기존 파일 덮어쓰기는
+소유자 확인 없이 하지 않는다. 검색·인용 확인은 공개 검색어와 해당 API
+접근이 필요하다. 문헌 리뷰의 Parallel/OpenRouter와 별도 생성 기능은
+사용하지 않았다. 전체 보안 감사·실제 연구 산출물·개인 Claude에서의
+스킬 인식은 미검증이다.
+
+나머지 다섯 개는 보류했다. `academic-paper`·`academic-pipeline`은
+CC BY-NC 4.0의 비상업 제한과 복잡한 구성 때문에 사용 범위 확인이
+필요하다. `book-to-skill`은 원문의 이용 권한과 외부 검색 경로를,
+`notebooklm-py`는 Google 계정 인증과 외부 업로드를 검토해야 한다.
+`academic-plotting`은 일부 그림 생성에 외부 Gemini와 별도 의존성이
+필요해 보류했다. 공개 논문 검색은 기존 도구를 우선 활용한다.
+
 ## 스킬 추가 검토 — Copilot 작업
 
 개인 Claude의 한도로 중단된 같은 요청을 이어받아 남은 17개 후보를
